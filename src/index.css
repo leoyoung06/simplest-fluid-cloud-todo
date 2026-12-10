@@ -1,0 +1,135 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --spring: cubic-bezier(0.32, 1.24, 0.36, 1);
+  --smooth: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent !important;
+  overflow: hidden;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mono {
+  font-variant-numeric: tabular-nums;
+}
+
+.fluid-cloud {
+  position: relative;
+  transition:
+    width 0.42s var(--spring),
+    max-height 0.44s var(--spring),
+    border-radius 0.4s var(--spring),
+    background-color 0.35s ease,
+    border-color 0.35s ease,
+    box-shadow 0.38s ease,
+    transform 0.25s var(--spring);
+  will-change: width, max-height, border-radius, transform;
+}
+
+.fluid-cloud.state-slit {
+  width: 116px;
+  max-height: 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.fluid-cloud.state-slit::before {
+  content: "";
+  position: absolute;
+  inset: -10px -16px;
+  border-radius: 999px;
+}
+
+.fluid-cloud.state-break-popout {
+  width: 344px;
+  max-height: 50px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.fluid-cloud.state-expanded {
+  width: 392px;
+  max-height: 580px;
+  border-radius: 26px;
+}
+
+/* Skin 1: Dark Fluid */
+.theme-dark-fluid {
+  background: rgba(16, 17, 22, 0.92);
+  backdrop-filter: blur(26px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  color: #f3f4f6;
+  --subtext: rgba(229, 231, 235, 0.62);
+  --surface-soft: rgba(255, 255, 255, 0.065);
+  --surface-hover: rgba(255, 255, 255, 0.11);
+  --divider: rgba(255, 255, 255, 0.09);
+  --input-bg: rgba(255, 255, 255, 0.07);
+  --chip-active-bg: rgba(255, 255, 255, 0.16);
+  --chip-active-text: #ffffff;
+}
+
+/* Skin 2: Win11 Glass */
+.theme-win11-glass {
+  background: rgba(34, 38, 48, 0.68);
+  backdrop-filter: blur(34px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  color: #f8fafc;
+  --subtext: rgba(226, 232, 240, 0.7);
+  --surface-soft: rgba(255, 255, 255, 0.09);
+  --surface-hover: rgba(255, 255, 255, 0.16);
+  --divider: rgba(255, 255, 255, 0.12);
+  --input-bg: rgba(255, 255, 255, 0.1);
+  --chip-active-bg: rgba(255, 255, 255, 0.2);
+  --chip-active-text: #ffffff;
+}
+
+/* Skin 3: Light Cloud */
+.theme-light-cloud {
+  background: rgba(253, 254, 255, 0.94);
+  backdrop-filter: blur(20px) saturate(140%);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
+  color: #1e293b;
+  --subtext: #64748b;
+  --surface-soft: #f1f5f9;
+  --surface-hover: #e2e8f0;
+  --divider: rgba(148, 163, 184, 0.22);
+  --input-bg: #f1f5f9;
+  --chip-active-bg: #e0ecff;
+  --chip-active-text: #1d4ed8;
+}
+
+@keyframes breathe {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.65; }
+}
+.dot-breathing {
+  animation: breathe 2s ease-in-out infinite;
+}
+
+.todo-scroll {
+  max-height: 224px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+.todo-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.todo-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+}
