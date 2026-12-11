@@ -66,42 +66,39 @@ body,
 
 /* Skin 1: Dark Fluid */
 .theme-dark-fluid {
-  background: rgba(16, 17, 22, 0.92);
-  backdrop-filter: blur(26px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.13);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  background: rgba(16, 17, 22, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.12);
   color: #f3f4f6;
-  --subtext: rgba(229, 231, 235, 0.62);
-  --surface-soft: rgba(255, 255, 255, 0.065);
-  --surface-hover: rgba(255, 255, 255, 0.11);
-  --divider: rgba(255, 255, 255, 0.09);
-  --input-bg: rgba(255, 255, 255, 0.07);
-  --chip-active-bg: rgba(255, 255, 255, 0.16);
+  --subtext: rgba(229, 231, 235, 0.65);
+  --surface-soft: rgba(255, 255, 255, 0.07);
+  --surface-hover: rgba(255, 255, 255, 0.12);
+  --divider: rgba(255, 255, 255, 0.1);
+  --input-bg: rgba(255, 255, 255, 0.08);
+  --chip-active-bg: rgba(255, 255, 255, 0.18);
   --chip-active-text: #ffffff;
 }
 
-/* Skin 2: Win11 Glass */
+/* Skin 2: Translucent Frost (Semi-transparent frosted tint for transparent WebView2) */
 .theme-win11-glass {
-  background: rgba(34, 38, 48, 0.68);
-  backdrop-filter: blur(34px) saturate(190%);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  background: rgba(34, 39, 52, 0.80);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.22);
   color: #f8fafc;
-  --subtext: rgba(226, 232, 240, 0.7);
-  --surface-soft: rgba(255, 255, 255, 0.09);
-  --surface-hover: rgba(255, 255, 255, 0.16);
-  --divider: rgba(255, 255, 255, 0.12);
-  --input-bg: rgba(255, 255, 255, 0.1);
-  --chip-active-bg: rgba(255, 255, 255, 0.2);
+  --subtext: rgba(226, 232, 240, 0.72);
+  --surface-soft: rgba(255, 255, 255, 0.1);
+  --surface-hover: rgba(255, 255, 255, 0.17);
+  --divider: rgba(255, 255, 255, 0.14);
+  --input-bg: rgba(255, 255, 255, 0.11);
+  --chip-active-bg: rgba(255, 255, 255, 0.22);
   --chip-active-text: #ffffff;
 }
 
 /* Skin 3: Light Cloud */
 .theme-light-cloud {
-  background: rgba(253, 254, 255, 0.94);
-  backdrop-filter: blur(20px) saturate(140%);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
+  background: rgba(253, 254, 255, 0.96);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.14), inset 0 1px 0 #ffffff;
   color: #1e293b;
   --subtext: #64748b;
   --surface-soft: #f1f5f9;

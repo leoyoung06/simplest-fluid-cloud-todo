@@ -15,11 +15,14 @@ pub struct Hitbox {
 mod win_impl {
     use super::Hitbox;
     use windows::Win32::Foundation::{HWND, POINT, RECT};
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, ScreenToClient,
-        SetWindowDisplayAffinity, SetWindowLongPtrW, GWL_EXSTYLE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+        SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, GWL_EXSTYLE,
+        WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT,
     };
 
     pub fn apply_base_styles(hwnd_raw: isize) {
@@ -56,6 +59,9 @@ mod win_impl {
             if next != ex {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
             }
+            if focusable {
+                let _ = SetForegroundWindow(hwnd);
+            }
         }
     }
 
@@ -70,6 +76,9 @@ mod win_impl {
     }
 
     pub fn is_cursor_inside_hitbox(hwnd_raw: isize, box_rect: Hitbox, scale: f64) -> bool {
+        if box_rect.width <= 0 || box_rect.height <= 0 {
+            return false;
+        }
         unsafe {
             let hwnd = HWND(hwnd_raw as *mut _);
             let mut pt = POINT::default();
@@ -88,22 +97,40 @@ mod win_impl {
         }
     }
 
-    pub fn is_foreground_fullscreen(self_hwnd_raw: isize) -> bool {
+    /// Detect fullscreen foreground app ONLY on the same monitor as our overlay,
+    /// while ignoring Windows desktop (Progman / WorkerW) and taskbar (Shell_TrayWnd).
+    pub fn is_same_monitor_fullscreen(self_hwnd_raw: isize) -> bool {
         unsafe {
+            let self_hwnd = HWND(self_hwnd_raw as *mut _);
             let fg = GetForegroundWindow();
             if fg.0.is_null() || fg.0 as isize == self_hwnd_raw {
                 return false;
             }
+
+            let mut class_buf = [0u16; 128];
+            let len = GetClassNameW(fg, &mut class_buf);
+            if len > 0 {
+                let cls = String::from_utf16_lossy(&class_buf[..len as usize]);
+                if cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" {
+                    return false;
+                }
+            }
+
+            let self_mon = MonitorFromWindow(self_hwnd, MONITOR_DEFAULTTONEAREST);
+            let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            if self_mon != fg_mon {
+                return false;
+            }
+
             let mut fg_rect = RECT::default();
             if GetWindowRect(fg, &mut fg_rect).is_err() {
                 return false;
             }
-            let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
             let mut info = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
-            if !GetMonitorInfoW(mon, &mut info).as_bool() {
+            if !GetMonitorInfoW(fg_mon, &mut info).as_bool() {
                 return false;
             }
             fg_rect.left <= info.rcMonitor.left
@@ -121,42 +148,72 @@ pub fn init_overlay(app: AppHandle, window: WebviewWindow, hitbox: Arc<Mutex<Hit
             let hwnd_raw = hwnd.0 as isize;
             win_impl::apply_base_styles(hwnd_raw);
 
-            // Position top-center on primary monitor
-            if let Ok(Some(monitor)) = window.primary_monitor() {
-                let size = monitor.size();
-                let scale = monitor.scale_factor();
-                let win_w = 440.0 * scale;
-                let x = ((size.width as f64 - win_w) / 2.0) as i32;
-                let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y: 0 }));
-            }
+            let position_top_center = |win: &WebviewWindow| {
+                if let Ok(Some(monitor)) = win.primary_monitor() {
+                    let size = monitor.size();
+                    let scale = monitor.scale_factor();
+                    let win_w = 440.0 * scale;
+                    let x = ((size.width as f64 - win_w) / 2.0) as i32;
+                    let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y: 0 }));
+                }
+            };
+            position_top_center(&window);
 
             thread::spawn(move || {
                 let mut last_transparent = true;
                 let mut last_fullscreen = false;
+                let mut tick_count: u32 = 0;
 
                 loop {
                     thread::sleep(Duration::from_millis(32));
+                    tick_count = tick_count.wrapping_add(1);
+
                     let Some(win) = app.get_webview_window("main") else {
                         break;
                     };
-                    let scale = win.scale_factor().unwrap_or(1.0);
-                    let current_box = *hitbox.lock().unwrap();
-                    let inside = win_impl::is_cursor_inside_hitbox(hwnd_raw, current_box, scale);
-                    let want_transparent = !inside;
+
+                    // Re-center periodically (~every 3s) in case monitor or DPI changed
+                    if tick_count % 96 == 0 {
+                        position_top_center(&win);
+                    }
+
+                    let fs = win_impl::is_same_monitor_fullscreen(hwnd_raw);
+                    if fs != last_fullscreen {
+                        let _ = app.emit("fullscreen-changed", fs);
+                        last_fullscreen = fs;
+                    }
+
+                    // P1 Fix: Force click-through whenever fullscreen-hidden so old hitbox never intercepts clicks
+                    let want_transparent = if fs {
+                        true
+                    } else {
+                        let scale = win.scale_factor().unwrap_or(1.0);
+                        let current_box = *hitbox.lock().unwrap();
+                        !win_impl::is_cursor_inside_hitbox(hwnd_raw, current_box, scale)
+                    };
 
                     if want_transparent != last_transparent {
                         win_impl::set_click_through(hwnd_raw, want_transparent);
                         last_transparent = want_transparent;
                     }
-
-                    let fs = win_impl::is_foreground_fullscreen(hwnd_raw);
-                    if fs != last_fullscreen {
-                        let _ = app.emit("fullscreen-changed", fs);
-                        last_fullscreen = fs;
-                    }
                 }
             });
         }
+    }
+}
+
+#[tauri::command]
+pub fn is_fullscreen_hidden(window: WebviewWindow) -> bool {
+    #[cfg(windows)]
+    {
+        window
+            .hwnd()
+            .is_ok_and(|hwnd| win_impl::is_same_monitor_fullscreen(hwnd.0 as isize))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        false
     }
 }
 
@@ -166,7 +223,9 @@ pub fn set_input_focusable(window: WebviewWindow, focusable: bool) {
     if let Ok(hwnd) = window.hwnd() {
         win_impl::set_focusable(hwnd.0 as isize, focusable);
     }
-    let _ = (window, focusable);
+    if focusable {
+        let _ = window.set_focus();
+    }
 }
 
 #[tauri::command]

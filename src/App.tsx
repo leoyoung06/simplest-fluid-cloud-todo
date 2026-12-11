@@ -14,7 +14,12 @@ import {
   Target,
   X,
 } from "lucide-react";
-import { usePersistentStore, getLogicalDateString } from "./hooks/usePersistentStore";
+import { usePersistentStore } from "./hooks/usePersistentStore";
+import {
+  getIsoWeekDays,
+  getLogicalDateString,
+  recordFocusSessionImmutable,
+} from "./utils/dateLogic";
 import type { CategoryId, CategoryMeta, CloudState, PomoMode, RepeatRule, SkinId } from "./types";
 
 const CATEGORIES: CategoryMeta[] = [
@@ -26,6 +31,8 @@ const CATEGORIES: CategoryMeta[] = [
 
 const REPEATS: RepeatRule[] = ["单次", "每天", "工作日", "每周"];
 const SKINS: SkinId[] = ["dark-fluid", "win11-glass", "light-cloud"];
+const FOCUS_SECONDS = 25 * 60;
+const BREAK_SECONDS = 5 * 60;
 
 function formatClock(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -33,13 +40,38 @@ function formatClock(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function playChime(enabled: boolean) {
+  if (!enabled) return;
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(523.25, now);
+    osc.frequency.setValueAtTime(659.25, now + 0.12);
+    osc.frequency.setValueAtTime(783.99, now + 0.24);
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.54);
+  } catch {
+    // ignore audio block
+  }
+}
+
 export default function App() {
-  const { store, updateStore } = usePersistentStore();
+  const { store, updateStore, loaded } = usePersistentStore();
 
   const [cloudState, setCloudState] = useState<CloudState>("slit");
   const [isPinned, setIsPinned] = useState(false);
   const [isInputLocked, setIsInputLocked] = useState(false);
   const [isFullscreenHidden, setIsFullscreenHidden] = useState(false);
+  const [focusRequested, setFocusRequested] = useState(false);
   const [activeSubView, setActiveSubView] = useState<"todo" | "report">("todo");
   const [activeCat, setActiveCat] = useState<"all" | CategoryId>("all");
 
@@ -47,11 +79,13 @@ export default function App() {
   const [newCatIdx, setNewCatIdx] = useState(0);
   const [newRepeatIdx, setNewRepeatIdx] = useState(0);
 
-  // Pomodoro state
+  // Timestamp-based Pomodoro state (drift-free & StrictMode-safe)
   const [pomoMode, setPomoMode] = useState<PomoMode>("focus");
-  const [remainingSec, setRemainingSec] = useState(25 * 60);
-  const [totalSec, setTotalSec] = useState(25 * 60);
+  const [totalSec, setTotalSec] = useState(FOCUS_SECONDS);
+  const [remainingSec, setRemainingSec] = useState(FOCUS_SECONDS);
   const [running, setRunning] = useState(false);
+  const endAtRef = useRef<number | null>(null);
+  const handledEndAtRef = useRef<number | null>(null);
 
   const cloudRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -69,12 +103,17 @@ export default function App() {
   const focusCat = CATEGORIES.find((c) => c.id === (focusedTodo?.cat ?? "core")) ?? CATEGORIES[0];
   const isBreakActive = pomoMode === "break" && (running || remainingSec < totalSec);
 
-  // Sync actual rendered bounding rect to Rust Win32 click-through poller
+  // Pre-expand hitbox immediately on expand; sync exact rect via ResizeObserver
   useEffect(() => {
-    const syncRect = () => {
+    if (isFullscreenHidden) {
+      invoke("update_cloud_hitbox", { x: 0, y: 0, width: 0, height: 0 }).catch(() => {});
+      return;
+    }
+
+    const pushCurrentRect = () => {
       if (!cloudRef.current) return;
       const r = cloudRef.current.getBoundingClientRect();
-      const pad = cloudState === "slit" ? 10 : 4;
+      const pad = cloudState === "slit" ? 12 : 6;
       invoke("update_cloud_hitbox", {
         x: Math.max(0, Math.round(r.left - pad)),
         y: Math.max(0, Math.round(r.top - pad)),
@@ -82,73 +121,142 @@ export default function App() {
         height: Math.round(r.height + pad * 2),
       }).catch(() => {});
     };
-    syncRect();
-    const ro = new ResizeObserver(syncRect);
+
+    if (cloudState === "expanded") {
+      // Pre-allocate full expanded hitbox immediately so fast downward mouse movement never triggers click-through race
+      invoke("update_cloud_hitbox", { x: 18, y: 4, width: 404, height: 590 }).catch(() => {});
+    }
+
+    const ro = new ResizeObserver(pushCurrentRect);
     if (cloudRef.current) ro.observe(cloudRef.current);
-    const id = window.setTimeout(syncRect, 450);
+    const settleId = window.setTimeout(pushCurrentRect, 450);
+
     return () => {
       ro.disconnect();
-      window.clearTimeout(id);
+      window.clearTimeout(settleId);
     };
   }, [cloudState, activeSubView, store.todos.length, isFullscreenHidden]);
 
-  // Listen to Rust fullscreen detection event
   useEffect(() => {
-    const unlistenPromise = listen<boolean>("fullscreen-changed", (event) => {
+    let active = true;
+    let receivedFullscreenChange = false;
+    const fullscreenListener = listen<boolean>("fullscreen-changed", (event) => {
+      if (!active) return;
+      receivedFullscreenChange = true;
       setIsFullscreenHidden(event.payload);
     });
+    fullscreenListener.then(async () => {
+      if (!active) return;
+      const hidden = await invoke<boolean>("is_fullscreen_hidden");
+      if (active && !receivedFullscreenChange) setIsFullscreenHidden(hidden);
+    }).catch(() => {});
+
+    const openRequested = async () => {
+      if (!active) return;
+      try {
+        if (!(await invoke<boolean>("take_open_request")) || !active) return;
+        if (hoverExpandRef.current !== null) window.clearTimeout(hoverExpandRef.current);
+        if (hoverCollapseRef.current !== null) window.clearTimeout(hoverCollapseRef.current);
+        setCloudState("expanded");
+        setActiveSubView("todo");
+        setIsInputLocked(true);
+        setFocusRequested(true);
+      } catch {
+        // The native window is unavailable in browser previews.
+      }
+    };
+    const openListener = listen("open-cloud", openRequested);
+    openListener.then(openRequested).catch(() => {});
+
     return () => {
-      unlistenPromise.then((u) => u()).catch(() => {});
+      active = false;
+      fullscreenListener.then((unlisten) => unlisten()).catch(() => {});
+      openListener.then((unlisten) => unlisten()).catch(() => {});
     };
   }, []);
 
-  // Pomodoro tick & auto-cycle (Focus -> Popout Break -> Shrink to Slit)
   useEffect(() => {
-    if (!running) return;
-    const id = window.setInterval(() => {
-      setRemainingSec((prev) => {
-        if (prev > 1) return prev - 1;
+    if (!focusRequested || !loaded || isFullscreenHidden || !inputRef.current) return;
+    inputRef.current.focus();
+    setFocusRequested(false);
+  }, [focusRequested, loaded, isFullscreenHidden, cloudState, activeSubView]);
+
+  // Drift-free timestamp Pomodoro loop (no side effects inside state updaters)
+  useEffect(() => {
+    if (!running || endAtRef.current === null) return;
+
+    const tick = () => {
+      const targetEnd = endAtRef.current;
+      if (targetEnd === null) return;
+
+      const left = Math.max(0, Math.ceil((targetEnd - Date.now()) / 1000));
+      setRemainingSec(left);
+
+      if (left === 0 && handledEndAtRef.current !== targetEnd) {
+        handledEndAtRef.current = targetEnd;
+        playChime(store.soundEnabled);
 
         if (pomoMode === "focus") {
-          const today = getLogicalDateString();
           const catId = focusedTodo?.cat ?? "core";
-          updateStore((s) => {
-            const logs = [...s.focusLogs];
-            let todayLog = logs.find((l) => l.date === today);
-            if (!todayLog) {
-              todayLog = {
-                date: today,
-                minutes: 0,
-                sessions: 0,
-                byCategory: { core: 0, habit: 0, urgent: 0, misc: 0 },
-              };
-              logs.push(todayLog);
-            }
-            todayLog.minutes += 25;
-            todayLog.sessions += 1;
-            todayLog.byCategory[catId] = (todayLog.byCategory[catId] ?? 0) + 25;
-            return { ...s, focusLogs: logs };
-          });
+          updateStore((prev, now) => recordFocusSessionImmutable(prev, 25, catId, now));
 
+          const nextTotal = BREAK_SECONDS;
           setPomoMode("break");
-          setTotalSec(5 * 60);
+          setTotalSec(nextTotal);
+          setRemainingSec(nextTotal);
           setCloudState((curr) => (curr === "expanded" ? "expanded" : "break-popout"));
-          if (!store.autoCycle) setRunning(false);
-          return 5 * 60;
+
+          if (store.autoCycle) {
+            endAtRef.current = Date.now() + nextTotal * 1000;
+          } else {
+            endAtRef.current = null;
+            setRunning(false);
+          }
         } else {
+          const nextTotal = FOCUS_SECONDS;
           setPomoMode("focus");
-          setTotalSec(25 * 60);
+          setTotalSec(nextTotal);
+          setRemainingSec(nextTotal);
+
           if (!isPinned && !isInputLocked) {
             setCloudState("slit");
           }
-          if (!store.autoCycle) setRunning(false);
-          return 25 * 60;
-        }
-      });
-    }, 1000);
 
+          if (store.autoCycle) {
+            endAtRef.current = Date.now() + nextTotal * 1000;
+          } else {
+            endAtRef.current = null;
+            setRunning(false);
+          }
+        }
+      }
+    };
+
+    tick();
+    const id = window.setInterval(tick, 250);
     return () => window.clearInterval(id);
-  }, [running, pomoMode, store.autoCycle, focusedTodo?.cat, isPinned, isInputLocked, updateStore]);
+  }, [running, pomoMode, store.autoCycle, store.soundEnabled, focusedTodo?.cat, isPinned, isInputLocked, updateStore]);
+
+  const togglePomodoro = () => {
+    if (running) {
+      endAtRef.current = null;
+      setRunning(false);
+    } else {
+      const sec = remainingSec > 0 ? remainingSec : totalSec;
+      endAtRef.current = Date.now() + sec * 1000;
+      handledEndAtRef.current = null;
+      setRunning(true);
+    }
+  };
+
+  const resetPomodoro = () => {
+    endAtRef.current = null;
+    handledEndAtRef.current = null;
+    setRunning(false);
+    const sec = pomoMode === "focus" ? FOCUS_SECONDS : BREAK_SECONDS;
+    setTotalSec(sec);
+    setRemainingSec(sec);
+  };
 
   const handleMouseEnter = () => {
     if (hoverCollapseRef.current) window.clearTimeout(hoverCollapseRef.current);
@@ -166,9 +274,17 @@ export default function App() {
     }, 350);
   };
 
-  const handleInputFocus = () => {
+  // P1 Fix: Activate Win32 window BEFORE focusing input on mousedown
+  const handleInputMouseDown = async () => {
     setIsInputLocked(true);
-    invoke("set_input_focusable", { focusable: true }).catch(() => {});
+    try {
+      await invoke("set_input_focusable", { focusable: true });
+    } catch {
+      // browser preview fallback
+    }
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
   };
 
   const handleInputBlur = () => {
@@ -178,6 +294,7 @@ export default function App() {
 
   const handleAddTodo = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!loaded) return;
     const title = newTitle.trim();
     if (!title) return;
     updateStore((s) => ({
@@ -203,24 +320,21 @@ export default function App() {
   const doneCount = store.todos.filter((t) => t.completed).length;
   const todoPct = store.todos.length > 0 ? Math.max(12, Math.round((doneCount / store.todos.length) * 100)) : 100;
 
-  // Weekly report data (last 7 days)
+  const reportDay = getLogicalDateString();
   const weeklyDays = useMemo(() => {
-    const labels = ["日", "一", "二", "三", "四", "五", "六"];
-    const result = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(Date.now() - i * 86400_000);
-      const key = getLogicalDateString(d);
-      const log = store.focusLogs.find((l) => l.date === key);
-      result.push({
-        key,
-        label: labels[d.getDay()],
+    const labels = ["一", "二", "三", "四", "五", "六", "日"];
+    const logs = new Map(store.focusLogs.map((log) => [log.date, log]));
+    return getIsoWeekDays(reportDay).map((day, index) => {
+      const log = logs.get(day);
+      return {
+        key: day,
+        label: labels[index],
         minutes: log?.minutes ?? 0,
         sessions: log?.sessions ?? 0,
-        isToday: i === 0,
-      });
-    }
-    return result;
-  }, [store.focusLogs]);
+        isToday: day === reportDay,
+      };
+    });
+  }, [reportDay, store.focusLogs]);
 
   const weeklyTotalMin = weeklyDays.reduce((acc, d) => acc + d.minutes, 0);
   const weeklyTotalSessions = weeklyDays.reduce((acc, d) => acc + d.sessions, 0);
@@ -280,8 +394,10 @@ export default function App() {
                 onClick={(e) => {
                   e.stopPropagation();
                   setPomoMode("focus");
-                  setTotalSec(25 * 60);
-                  setRemainingSec(25 * 60);
+                  setTotalSec(FOCUS_SECONDS);
+                  setRemainingSec(FOCUS_SECONDS);
+                  endAtRef.current = store.autoCycle ? Date.now() + FOCUS_SECONDS * 1000 : null;
+                  setRunning(store.autoCycle);
                   setCloudState("slit");
                 }}
                 className="text-[11px] px-2.5 py-1 rounded-full font-medium"
@@ -322,6 +438,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  disabled={!loaded}
                   onClick={() => {
                     const nextSkin = SKINS[(SKINS.indexOf(store.skin) + 1) % SKINS.length];
                     updateStore((s) => ({ ...s, skin: nextSkin }));
@@ -371,6 +488,7 @@ export default function App() {
                   <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
+                      disabled={!loaded}
                       onClick={() => updateStore((s) => ({ ...s, autoCycle: !s.autoCycle }))}
                       className="text-[10.5px] px-2 py-0.5 rounded-full flex items-center gap-1.5"
                       style={{ background: "var(--surface-hover)" }}
@@ -381,10 +499,7 @@ export default function App() {
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          setRunning(false);
-                          setRemainingSec(pomoMode === "focus" ? 25 * 60 : 5 * 60);
-                        }}
+                        onClick={resetPomodoro}
                         className="w-7 h-7 rounded-full flex items-center justify-center"
                         style={{ background: "var(--surface-hover)" }}
                       >
@@ -392,7 +507,7 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setRunning((r) => !r)}
+                        onClick={togglePomodoro}
                         className="h-7 px-3 rounded-full text-[12px] font-medium bg-blue-500 hover:bg-blue-600 text-white flex items-center gap-1"
                       >
                         {running ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3 fill-current" />}
@@ -432,70 +547,77 @@ export default function App() {
                 </div>
 
                 <div className="todo-scroll flex flex-col gap-1">
-                  {store.todos
-                    .filter((t) => activeCat === "all" || t.cat === activeCat)
-                    .map((todo) => {
-                      const cat = CATEGORIES.find((c) => c.id === todo.cat) ?? CATEGORIES[0];
-                      return (
-                        <div key={todo.id} className="group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl hover:bg-white/5">
-                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateStore((s) => ({
-                                  ...s,
-                                  todos: s.todos.map((x) => (x.id === todo.id ? { ...x, completed: !x.completed } : x)),
-                                }))
-                              }
-                              className="w-[18px] h-[18px] rounded-full flex items-center justify-center shrink-0"
-                              style={{
-                                border: `1.5px solid ${cat.color}`,
-                                background: todo.completed ? cat.color : "transparent",
-                              }}
-                            >
-                              {todo.completed && <Check className="w-3 h-3 text-white" />}
-                            </button>
-                            <span className={`text-[12.5px] truncate ${todo.completed ? "line-through opacity-50" : ""}`}>
-                              {todo.title}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                            {!todo.completed && (
+                  {!loaded ? (
+                    <div className="py-5 text-center text-[12px]" style={{ color: "var(--subtext)" }}>
+                      正在读取本地待办…
+                    </div>
+                  ) : (
+                    store.todos
+                      .filter((t) => activeCat === "all" || t.cat === activeCat)
+                      .map((todo) => {
+                        const cat = CATEGORIES.find((c) => c.id === todo.cat) ?? CATEGORIES[0];
+                        return (
+                          <div key={todo.id} className="group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl hover:bg-white/5">
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
                               <button
                                 type="button"
                                 onClick={() =>
                                   updateStore((s) => ({
                                     ...s,
-                                    todos: s.todos.map((x) => ({ ...x, focused: x.id === todo.id })),
+                                    todos: s.todos.map((x) => (x.id === todo.id ? { ...x, completed: !x.completed } : x)),
+                                  }))
+                                }
+                                className="w-[18px] h-[18px] rounded-full flex items-center justify-center shrink-0"
+                                style={{
+                                  border: `1.5px solid ${cat.color}`,
+                                  background: todo.completed ? cat.color : "transparent",
+                                }}
+                              >
+                                {todo.completed && <Check className="w-3 h-3 text-white" />}
+                              </button>
+                              <span className={`text-[12.5px] truncate ${todo.completed ? "line-through opacity-50" : ""}`}>
+                                {todo.title}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                              {!todo.completed && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateStore((s) => ({
+                                      ...s,
+                                      todos: s.todos.map((x) => ({ ...x, focused: x.id === todo.id })),
+                                    }))
+                                  }
+                                  className="w-6 h-6 rounded-full flex items-center justify-center"
+                                  style={{ background: "var(--surface-hover)" }}
+                                >
+                                  <Target className="w-3 h-3" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateStore((s) => ({
+                                    ...s,
+                                    todos: s.todos.filter((x) => x.id !== todo.id),
                                   }))
                                 }
                                 className="w-6 h-6 rounded-full flex items-center justify-center"
                                 style={{ background: "var(--surface-hover)" }}
                               >
-                                <Target className="w-3 h-3" />
+                                <X className="w-3 h-3" />
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateStore((s) => ({
-                                  ...s,
-                                  todos: s.todos.filter((x) => x.id !== todo.id),
-                                }))
-                              }
-                              className="w-6 h-6 rounded-full flex items-center justify-center"
-                              style={{ background: "var(--surface-hover)" }}
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })
+                  )}
                 </div>
 
                 <form
                   onSubmit={handleAddTodo}
+                  onMouseDown={handleInputMouseDown}
                   className="flex items-center gap-1.5 rounded-full px-2.5 py-1.5"
                   style={{ background: "var(--input-bg)", border: "1px solid var(--divider)" }}
                 >
@@ -508,14 +630,14 @@ export default function App() {
                   </button>
                   <input
                     ref={inputRef}
+                    disabled={!loaded}
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
-                    onFocus={handleInputFocus}
                     onBlur={handleInputBlur}
                     onKeyDown={(e) => {
-                      if (e.key === "Escape") inputRef.current?.blur();
+                      if (e.key === "Escape" && !e.nativeEvent.isComposing) inputRef.current?.blur();
                     }}
-                    placeholder="添加一条今日待办，回车保存"
+                    placeholder={loaded ? "添加一条今日待办，回车保存" : "读取中…"}
                     className="bg-transparent border-none outline-none text-[12.5px] flex-1 min-w-0"
                   />
                   <button
@@ -526,7 +648,7 @@ export default function App() {
                   >
                     {REPEATS[newRepeatIdx]}
                   </button>
-                  <button type="submit" className="w-6 h-6 rounded-full bg-blue-500 text-white flex items-center justify-center shrink-0">
+                  <button type="submit" disabled={!loaded} className="w-6 h-6 rounded-full bg-blue-500 text-white flex items-center justify-center shrink-0">
                     <Plus className="w-3.5 h-3.5" />
                   </button>
                 </form>

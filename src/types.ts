@@ -28,6 +28,7 @@ export interface DailyFocusLog {
 }
 
 export interface AppStoreData {
+  updatedAt: number; // epoch ms for backup reconciliation
   skin: SkinId;
   autoCycle: boolean;
   soundEnabled: boolean;

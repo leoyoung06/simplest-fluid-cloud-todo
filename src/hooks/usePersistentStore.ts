@@ -1,19 +1,21 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { AppStoreData, CategoryId } from "../types";
+import type { AppStoreData } from "../types";
+import { applyDailyRollover, getLogicalDateString } from "../utils/dateLogic";
+import { chooseStore, parseStore } from "../utils/storeRecovery";
 
-export function getLogicalDateString(date = new Date()): string {
-  // 04:00 AM rollover boundary (night-owl friendly)
-  const shifted = new Date(date.getTime() - 4 * 60 * 60 * 1000);
-  const y = shifted.getFullYear();
-  const m = String(shifted.getMonth() + 1).padStart(2, "0");
-  const d = String(shifted.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+const BACKUP_KEY = "fluid_cloud_store_v1";
+const LEGACY_BACKUP_KEY = `${BACKUP_KEY}_legacy`;
+
+interface DiskStore {
+  payload: string;
+  needsRepair: boolean;
 }
 
 function createDefaultStore(): AppStoreData {
   const today = getLogicalDateString();
   return {
+    updatedAt: 0, // 0 so any real saved store wins on reconciliation
     skin: "dark-fluid",
     autoCycle: true,
     soundEnabled: true,
@@ -35,101 +37,101 @@ function createDefaultStore(): AppStoreData {
   };
 }
 
-function applyDailyRollover(data: AppStoreData): AppStoreData {
-  const today = getLogicalDateString();
-  if (data.lastLogicalDate === today) return data;
+function readBackup(): string | null {
+  try {
+    return localStorage.getItem(BACKUP_KEY);
+  } catch {
+    return null;
+  }
+}
 
-  const dayOfWeek = new Date().getDay(); // 0 = Sun .. 6 = Sat
-  const isWeekday = dayOfWeek >= 1 && dayOfWeek <= 5;
+function writeBackup(key: string, serialized: string): boolean {
+  try {
+    localStorage.setItem(key, serialized);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
-  const rolledTodos = data.todos
-    .filter((t) => !t.completed || t.repeat !== "单次")
-    .map((t) => {
-      if (t.completed) {
-        const shouldReset =
-          t.repeat === "每天" ||
-          (t.repeat === "工作日" && isWeekday) ||
-          t.repeat === "每周";
-        return shouldReset ? { ...t, completed: false, carriedOver: false } : t;
-      }
-      return { ...t, carriedOver: true };
-    });
-
-  const hasTodayLog = data.focusLogs.some((l) => l.date === today);
-  const focusLogs = hasTodayLog
-    ? data.focusLogs
-    : [
-        ...data.focusLogs.slice(-30),
-        {
-          date: today,
-          minutes: 0,
-          sessions: 0,
-          byCategory: { core: 0, habit: 0, urgent: 0, misc: 0 } as Record<CategoryId, number>,
-        },
-      ];
-
-  return {
-    ...data,
-    lastLogicalDate: today,
-    todos: rolledTodos,
-    focusLogs,
-  };
+function stamp(store: AppStoreData, previous: AppStoreData, now: Date): AppStoreData {
+  return { ...store, updatedAt: Math.max(now.getTime(), previous.updatedAt + 1) };
 }
 
 export function usePersistentStore() {
   const [store, setStore] = useState<AppStoreData>(createDefaultStore);
   const [loaded, setLoaded] = useState(false);
+  const loadedRef = useRef(false);
+  const initialDiskSnapshot = useRef<AppStoreData | null>(null);
+  const lastPersisted = useRef<AppStoreData | null>(null);
+  const pendingSave = useRef(Promise.resolve());
+  const canReplaceBrowserBackup = useRef(true);
 
   useEffect(() => {
     let mounted = true;
     (async () => {
+      let disk: DiskStore | null = null;
       try {
-        const raw = await invoke<string | null>("load_store");
-        if (raw && mounted) {
-          const parsed = JSON.parse(raw) as AppStoreData;
-          setStore(applyDailyRollover(parsed));
-        }
+        disk = await invoke<DiskStore | null>("load_store");
       } catch {
-        try {
-          const fallback = localStorage.getItem("fluid_cloud_store_v1");
-          if (fallback && mounted) {
-            setStore(applyDailyRollover(JSON.parse(fallback) as AppStoreData));
-          }
-        } catch {
-          // ignore
-        }
-      } finally {
-        if (mounted) setLoaded(true);
+        // disk unavailable or previewing in browser
       }
+
+      if (!mounted) return;
+      const diskData = parseStore(disk?.payload);
+      const browserRaw = readBackup();
+      const browserData = parseStore(browserRaw);
+      const chosen = chooseStore(diskData, browserData);
+
+      if (chosen) {
+        if (browserRaw !== null && browserData?.updatedAt === 0 && diskData &&
+          JSON.stringify(browserData) !== JSON.stringify(diskData)) {
+          canReplaceBrowserBackup.current = writeBackup(LEGACY_BACKUP_KEY, browserRaw);
+        }
+
+        const now = new Date();
+        const rolled = applyDailyRollover(chosen, now);
+        const hydrated = rolled !== chosen || chosen.updatedAt === 0 ? stamp(rolled, chosen, now) : chosen;
+        if (hydrated === diskData && !disk?.needsRepair) initialDiskSnapshot.current = hydrated;
+        setStore(hydrated);
+      } else {
+        setStore(createDefaultStore());
+      }
+      loadedRef.current = true;
+      setLoaded(true);
     })();
+
     return () => {
       mounted = false;
     };
   }, []);
 
-  const updateStore = useCallback((updater: (prev: AppStoreData) => AppStoreData) => {
+  const updateStore = useCallback((updater: (prev: AppStoreData, now: Date) => AppStoreData) => {
+    if (!loadedRef.current) return;
+    const now = new Date();
     setStore((prev) => {
-      const next = updater(prev);
-      const serialized = JSON.stringify(next);
-      invoke("save_store", { payload: serialized }).catch(() => {
-        try {
-          localStorage.setItem("fluid_cloud_store_v1", serialized);
-        } catch {
-          // ignore
-        }
-      });
-      return next;
+      const next = updater(applyDailyRollover(prev, now), now);
+      return next === prev ? prev : stamp(next, prev, now);
     });
   }, []);
 
+  useEffect(() => {
+    if (!loaded || store.updatedAt === 0 || lastPersisted.current === store) return;
+    lastPersisted.current = store;
+    const payload = JSON.stringify(store);
+    if (canReplaceBrowserBackup.current) writeBackup(BACKUP_KEY, payload);
+    if (initialDiskSnapshot.current !== store) {
+      pendingSave.current = pendingSave.current
+        .then(() => invoke<void>("save_store", { payload }))
+        .catch(() => {});
+    }
+  }, [loaded, store]);
+
   // Periodic check for 04:00 AM rollover while app stays open
   useEffect(() => {
-    const timer = setInterval(() => {
-      const today = getLogicalDateString();
-      setStore((prev) => (prev.lastLogicalDate !== today ? applyDailyRollover(prev) : prev));
-    }, 60_000);
+    const timer = setInterval(() => updateStore((prev) => prev), 60_000);
     return () => clearInterval(timer);
-  }, []);
+  }, [updateStore]);
 
   return { store, updateStore, loaded };
 }
