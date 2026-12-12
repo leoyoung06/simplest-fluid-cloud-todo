@@ -1,143 +1,238 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import {
-  BarChart3,
-  Check,
-  Minus,
-  Palette,
-  Pin,
-  Play,
-  Pause,
-  Plus,
-  RotateCcw,
-  Target,
-  X,
-} from "lucide-react";
+import { Pin, ChevronUp, Settings, RotateCcw, Pause, Play, Repeat, Timer, Bell } from "lucide-react";
+import { Tasks, type Change } from "./Tasks";
+import ScheduleView from "./ScheduleView";
+import SettingsView from "./SettingsView";
+import Report from "./Report";
+import { useTimer, clock } from "./hooks/useTimer";
+import { useOverlayInput } from "./hooks/useOverlayInput";
 import { usePersistentStore } from "./hooks/usePersistentStore";
-import {
-  getIsoWeekDays,
-  getLogicalDateString,
-  recordFocusSessionImmutable,
-} from "./utils/dateLogic";
-import type { CategoryId, CategoryMeta, CloudState, PomoMode, RepeatRule, SkinId } from "./types";
+import { complete, duration, dueAt } from "./utils/dateLogic";
+import type { AppStoreData, ScheduleItem, CloudState } from "./types";
+const SUB_VIEWS = [
+  { id: "todo", label: "待办", title: "今日待办" },
+  { id: "schedule", label: "日程", title: "日程时间轴" },
+  { id: "report", label: "周报", title: "专注周报" },
+  { id: "settings", label: "设置", title: "偏好设置" },
+] as const;
+const SLIT_HITBOX = { width: 112, height: 14 };
+const BREAK_HITBOX = { width: 344, height: 48 };
+const SLIT_PULL_HITBOX = { width: SLIT_HITBOX.width, height: 72 };
+const BREAK_PULL_HITBOX = { width: BREAK_HITBOX.width, height: 88 };
+const EXPANDED_HITBOX = { width: 392, height: 560 };
+const PEEK_HEIGHT = 5;
+const PULL_THRESHOLD = 3;
+const PULL_LEAD = 16;
+const OPEN_MS = 300;
+const CLOSE_MS = 240;
 
-const CATEGORIES: CategoryMeta[] = [
-  { id: "core", name: "核心", color: "#3b82f6" },
-  { id: "habit", name: "日常", color: "#10b981" },
-  { id: "urgent", name: "紧急", color: "#f59e0b" },
-  { id: "misc", name: "杂项", color: "#94a3b8" },
-];
-
-const REPEATS: RepeatRule[] = ["单次", "每天", "工作日", "每周"];
-const SKINS: SkinId[] = ["dark-fluid", "win11-glass", "light-cloud"];
-const FOCUS_SECONDS = 25 * 60;
-const BREAK_SECONDS = 5 * 60;
-
-function formatClock(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
-function playChime(enabled: boolean) {
-  if (!enabled) return;
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "triangle";
-    osc.frequency.setValueAtTime(523.25, now);
-    osc.frequency.setValueAtTime(659.25, now + 0.12);
-    osc.frequency.setValueAtTime(783.99, now + 0.24);
-    gain.gain.setValueAtTime(0.09, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.54);
-  } catch {
-    // ignore audio block
-  }
-}
+type PanelMode = "closed" | "ready" | "pulling" | "expanded";
 
 export default function App() {
-  const { store, updateStore, loaded } = usePersistentStore();
+  const { store, updateStore, loaded, error } = usePersistentStore();
+  const overlayInput = useOverlayInput();
+  const { isInputLocked, lockInput, releaseInput } = overlayInput;
 
-  const [cloudState, setCloudState] = useState<CloudState>("slit");
+  const [panelMode, setPanelMode] = useState<PanelMode>("closed");
+  const [isPeeking, setIsPeeking] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
+  const [closingFrom, setClosingFrom] = useState<"panel" | "break" | null>(null);
+  const [hitbox, setHitbox] = useState(SLIT_HITBOX);
   const [isPinned, setIsPinned] = useState(false);
-  const [isInputLocked, setIsInputLocked] = useState(false);
-  const [isFullscreenHidden, setIsFullscreenHidden] = useState(false);
+  const [fullscreen, setIsFullscreenHidden] = useState(false);
+  const pasteOnOpen = useRef(false);
   const [focusRequested, setFocusRequested] = useState(false);
-  const [activeSubView, setActiveSubView] = useState<"todo" | "report">("todo");
-  const [activeCat, setActiveCat] = useState<"all" | CategoryId>("all");
+  const [activeSubView, setActiveSubView] = useState<(typeof SUB_VIEWS)[number]>(SUB_VIEWS[0]);
 
-  const [newTitle, setNewTitle] = useState("");
-  const [newCatIdx, setNewCatIdx] = useState(0);
-  const [newRepeatIdx, setNewRepeatIdx] = useState(0);
-
-  // Timestamp-based Pomodoro state (drift-free & StrictMode-safe)
-  const [pomoMode, setPomoMode] = useState<PomoMode>("focus");
-  const [totalSec, setTotalSec] = useState(FOCUS_SECONDS);
-  const [remainingSec, setRemainingSec] = useState(FOCUS_SECONDS);
-  const [running, setRunning] = useState(false);
-  const endAtRef = useRef<number | null>(null);
-  const handledEndAtRef = useRef<number | null>(null);
-
-  const cloudRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const hoverExpandRef = useRef<number | null>(null);
-  const hoverCollapseRef = useRef<number | null>(null);
-
-  const focusedTodo = useMemo(
-    () =>
-      store.todos.find((t) => t.focused && !t.completed) ??
-      store.todos.find((t) => !t.completed) ??
-      null,
-    [store.todos]
-  );
-
-  const focusCat = CATEGORIES.find((c) => c.id === (focusedTodo?.cat ?? "core")) ?? CATEGORIES[0];
-  const isBreakActive = pomoMode === "break" && (running || remainingSec < totalSec);
-
-  // Pre-expand hitbox immediately on expand; sync exact rect via ResizeObserver
+  const prefs = store.settings;
+  const [hideUntil, setHideUntil] = useState(0);
+  const [toast, setToast] = useState("");
+  const undo = useRef<AppStoreData>();
+  const timeout = useRef<number>();
+  function notify(msg: string, before?: AppStoreData) {
+    clearTimeout(timeout.current); undo.current = before; setToast(msg);
+    timeout.current = window.setTimeout(() => { setToast(""); undo.current = undefined; }, 5000);
+  }
+  const change: Change = (fn, msg) => {
+    if (msg) notify(msg, store);
+    updateStore(fn);
+  };
+  function revert() {
+    const before = undo.current;
+    if (!before || before.lastLogicalDate !== store.lastLogicalDate) return;
+    updateStore(x => ({ ...x, todos: before.todos, schedules: before.schedules, history: before.history }));
+    notify("已撤销");
+  }
+  const timer = useTimer(store, change, (fullscreen && prefs.muteFullscreen) || hideUntil > Date.now(), notify);
+  const isFullscreenHidden = (fullscreen && prefs.avoidFullscreen) || hideUntil > timer.now;
+  const [light, setLight] = useState(() => matchMedia("(prefers-color-scheme:light)").matches);
   useEffect(() => {
-    if (isFullscreenHidden) {
-      invoke("update_cloud_hitbox", { x: 0, y: 0, width: 0, height: 0 }).catch(() => {});
-      return;
-    }
+    const query = matchMedia("(prefers-color-scheme:light)");
+    const sync = () => setLight(query.matches);
+    query.addEventListener("change", sync);
+    if (!("__TAURI_INTERNALS__" in window)) return () => query.removeEventListener("change", sync);
+    const hide = listen<string>("hide-cloud", ({ payload }) => {
+      const d = new Date(); d.setHours(24, 0, 0, 0);
+      setHideUntil(payload === "tomorrow" ? d.getTime() : payload === "hide" ? Infinity : Date.now() + (payload === "half" ? 30 : 60) * 60000);
+      setPanelMode("closed"); setIsPinned(false);
+    });
+    return () => { query.removeEventListener("change", sync); void hide.then(fn => fn()).catch(() => { }); };
+  }, []);
+  useEffect(() => { if (loaded) void invoke("select_monitor", { name: prefs.monitor }).catch(() => { }); }, [loaded, prefs.monitor]);
+  const skin = prefs.followSystem ? (light ? "light-cloud" : "dark-fluid") : store.skin;
+  const [generation, setGeneration] = useState(0);
+  const [alert, setAlert] = useState<ScheduleItem>();
+  const due = store.schedules.filter(a => !a.done && !a.reminded && a.reminder !== undefined && a.time &&
+    (a.snooze ?? dueAt(a)) <= timer.now && (a.snooze ?? dueAt(a)) > timer.now - 86400000).sort((a, b) => dueAt(a) - dueAt(b))[0];
+  useEffect(() => {
+    if (!alert && due && !isFullscreenHidden) setAlert(due);
+  }, [due, alert, isFullscreenHidden]);
+  const reminder = alert && store.schedules.find(a => a.id === alert.id && !a.done && !a.reminded);
+  useEffect(() => {
+    if (!alert) return;
+    if (!reminder) { setAlert(undefined); return; }
+    if (isFullscreenHidden) return;
+    const t = setTimeout(() => dismiss(false), 20000); return () => clearTimeout(t);
+  }, [alert, isFullscreenHidden, !!reminder]);
+  function dismiss(later: boolean) {
+    if (!alert) return;
+    const snooze = later ? Date.now() + 5 * 60000 : undefined;
+    change(x => ({ ...x, schedules: x.schedules.map(a => a.id === alert.id ? { ...a, snooze, reminded: !later } : a) }));
+    setAlert(undefined);
+  }
+  const count = store.todos.filter(t => t.completed).length;
+  const total = store.todos.length;
+  const allDone = total > 0 && count === total;
+  const [celebrate, setCelebrate] = useState(false);
+  useEffect(() => {
+    setCelebrate(allDone);
+    const t = setTimeout(() => setCelebrate(false), 1800); return () => clearTimeout(t);
+  }, [allDone]);
+  const progress = timer.round ? timer.percent : total && !allDone ? 100 * count / total : celebrate ? 100 : 0;
+  const tint = timer.rest || celebrate ? "#10b981" : timer.round && !timer.running ? "#f4a624" :
+    prefs.categories.find(c => c.id === timer.task?.cat)?.color ?? prefs.accent;
 
-    const pushCurrentRect = () => {
-      if (!cloudRef.current) return;
-      const r = cloudRef.current.getBoundingClientRect();
-      const pad = cloudState === "slit" ? 12 : 6;
-      invoke("update_cloud_hitbox", {
-        x: Math.max(0, Math.round(r.left - pad)),
-        y: Math.max(0, Math.round(r.top - pad)),
-        width: Math.round(r.width + pad * 2),
-        height: Math.round(r.height + pad * 2),
-      }).catch(() => {});
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const panelHeight = useRef(EXPANDED_HITBOX.height);
+  const canSyncPanelHitbox = useRef(false);
+  const pullOriginY = useRef<number | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const hoverReadyRef = useRef<number | null>(null);
+  const previousHitbox = useRef(SLIT_HITBOX);
+
+  const isExpanded = panelMode === "expanded";
+  const isPulling = panelMode === "pulling";
+  const panelVisible = isExpanded || isPulling;
+  const preview = panelMode === "ready" && prefs.preview && isPeeking;
+  const isBreak = !!reminder || (timer.rest && prefs.popout) || preview;
+  const compactState: CloudState = isBreak ? "break-popout" : isPeeking ? "peeking" : "slit";
+  const compactHitbox = isBreak ? BREAK_HITBOX : SLIT_HITBOX;
+  const pullHitbox = isBreak ? BREAK_PULL_HITBOX : SLIT_PULL_HITBOX;
+  const hitboxTarget = panelVisible ? EXPANDED_HITBOX
+    : preview ? BREAK_HITBOX : panelMode === "ready" ? pullHitbox : compactHitbox;
+
+  const syncPanelHitbox = useCallback(() => {
+    const height = panelHeight.current;
+    setHitbox((current) => current.height === height && current.width === EXPANDED_HITBOX.width
+      ? current : { ...EXPANDED_HITBOX, height });
+  }, []);
+
+  // The mounted panel keeps its natural dimensions even while the shell clips it.
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+
+    const measurePanel = () => {
+      panelHeight.current = Math.ceil(panel.getBoundingClientRect().height);
+      if (canSyncPanelHitbox.current) syncPanelHitbox();
     };
+    measurePanel();
+    const observer = new ResizeObserver(measurePanel);
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [syncPanelHitbox]);
 
-    if (cloudState === "expanded") {
-      // Pre-allocate full expanded hitbox immediately so fast downward mouse movement never triggers click-through race
-      invoke("update_cloud_hitbox", { x: 18, y: 4, width: 404, height: 590 }).catch(() => {});
+  // Keep the DOM hover target and Win32 hitbox independent of animated grid rows.
+  useLayoutEffect(() => {
+    const previous = previousHitbox.current;
+    canSyncPanelHitbox.current = false;
+    const closing = previous === EXPANDED_HITBOX && hitboxTarget !== EXPANDED_HITBOX ? "panel"
+      : (previous === BREAK_HITBOX || previous === BREAK_PULL_HITBOX)
+        && (hitboxTarget === SLIT_HITBOX || hitboxTarget === SLIT_PULL_HITBOX) ? "break" : null;
+
+    setClosingFrom(closing);
+    if (!closing) {
+      previousHitbox.current = hitboxTarget;
+      setHitbox(hitboxTarget);
     }
 
-    const ro = new ResizeObserver(pushCurrentRect);
-    if (cloudRef.current) ro.observe(cloudRef.current);
-    const settleId = window.setTimeout(pushCurrentRect, 450);
+    let frame: number | undefined;
+    const timer = closing || isExpanded ? window.setTimeout(() => {
+      frame = window.requestAnimationFrame(() => {
+        setClosingFrom(null);
+        if (isExpanded) {
+          canSyncPanelHitbox.current = true;
+          syncPanelHitbox();
+        } else {
+          previousHitbox.current = hitboxTarget;
+          setHitbox(hitboxTarget);
+        }
+      });
+    }, closing ? CLOSE_MS : OPEN_MS) : undefined;
 
     return () => {
-      ro.disconnect();
-      window.clearTimeout(settleId);
+      window.clearTimeout(timer);
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
     };
-  }, [cloudState, activeSubView, store.todos.length, isFullscreenHidden]);
+  }, [hitboxTarget, isExpanded, syncPanelHitbox]);
+
+  useLayoutEffect(() => {
+    invoke("update_cloud_hitbox", isFullscreenHidden ? { width: 0, height: 0 } : hitbox).catch(() => { });
+  }, [hitbox, isFullscreenHidden]);
+
+  const cancelPeek = useCallback(() => {
+    if (hoverReadyRef.current !== null) window.clearTimeout(hoverReadyRef.current);
+    hoverReadyRef.current = null;
+    setIsPeeking(false);
+  }, []);
+
+  const openCloud = useCallback(() => {
+    cancelPeek();
+    setActiveSubView(SUB_VIEWS[0]);
+    setPanelMode("expanded");
+  }, [cancelPeek]);
+
+  const closeCloud = useCallback(() => {
+    pullOriginY.current = null;
+    cancelPeek();
+    setFocusRequested(false);
+    setPanelMode("closed");
+  }, [cancelPeek]);
 
   useEffect(() => {
+    if (isFullscreenHidden) {
+      pullOriginY.current = null;
+      cancelPeek();
+      setIsHovered(false);
+      setPanelMode((mode) => mode === "expanded" ? "expanded" : "closed");
+    }
+  }, [isFullscreenHidden, cancelPeek]);
+
+  useEffect(() => {
+    if (!panelVisible || isHovered || isPinned || isInputLocked || isFullscreenHidden) return;
+    const timer = window.setTimeout(closeCloud, prefs.delay);
+    return () => window.clearTimeout(timer);
+  }, [panelVisible, isHovered, isPinned, isInputLocked, isFullscreenHidden, closeCloud, prefs.delay]);
+
+  useEffect(() => {
+    if (!isExpanded || isFullscreenHidden) releaseInput();
+  }, [isExpanded, isFullscreenHidden, releaseInput]);
+
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
     let active = true;
     let receivedFullscreenChange = false;
     const fullscreenListener = listen<boolean>("fullscreen-changed", (event) => {
@@ -149,544 +244,189 @@ export default function App() {
       if (!active) return;
       const hidden = await invoke<boolean>("is_fullscreen_hidden");
       if (active && !receivedFullscreenChange) setIsFullscreenHidden(hidden);
-    }).catch(() => {});
+    }).catch(() => { });
 
     const openRequested = async () => {
       if (!active) return;
       try {
-        if (!(await invoke<boolean>("take_open_request")) || !active) return;
-        if (hoverExpandRef.current !== null) window.clearTimeout(hoverExpandRef.current);
-        if (hoverCollapseRef.current !== null) window.clearTimeout(hoverCollapseRef.current);
-        setCloudState("expanded");
-        setActiveSubView("todo");
-        setIsInputLocked(true);
+        const request = await invoke<number>("take_open_request");
+        if (!request || !active) return;
+        pasteOnOpen.current = request === 2;
+        setHideUntil(0);
+        openCloud();
+        lockInput();
         setFocusRequested(true);
       } catch {
         // The native window is unavailable in browser previews.
       }
     };
     const openListener = listen("open-cloud", openRequested);
-    openListener.then(openRequested).catch(() => {});
+    openListener.then(openRequested).catch(() => { });
 
     return () => {
       active = false;
-      fullscreenListener.then((unlisten) => unlisten()).catch(() => {});
-      openListener.then((unlisten) => unlisten()).catch(() => {});
+      if (hoverReadyRef.current !== null) window.clearTimeout(hoverReadyRef.current);
+      hoverReadyRef.current = null;
+      fullscreenListener.then((unlisten) => unlisten()).catch(() => { });
+      openListener.then((unlisten) => unlisten()).catch(() => { });
     };
-  }, []);
+  }, [lockInput, openCloud]);
 
   useEffect(() => {
-    if (!focusRequested || !loaded || isFullscreenHidden || !inputRef.current) return;
-    inputRef.current.focus();
-    setFocusRequested(false);
-  }, [focusRequested, loaded, isFullscreenHidden, cloudState, activeSubView]);
-
-  // Drift-free timestamp Pomodoro loop (no side effects inside state updaters)
-  useEffect(() => {
-    if (!running || endAtRef.current === null) return;
-
-    const tick = () => {
-      const targetEnd = endAtRef.current;
-      if (targetEnd === null) return;
-
-      const left = Math.max(0, Math.ceil((targetEnd - Date.now()) / 1000));
-      setRemainingSec(left);
-
-      if (left === 0 && handledEndAtRef.current !== targetEnd) {
-        handledEndAtRef.current = targetEnd;
-        playChime(store.soundEnabled);
-
-        if (pomoMode === "focus") {
-          const catId = focusedTodo?.cat ?? "core";
-          updateStore((prev, now) => recordFocusSessionImmutable(prev, 25, catId, now));
-
-          const nextTotal = BREAK_SECONDS;
-          setPomoMode("break");
-          setTotalSec(nextTotal);
-          setRemainingSec(nextTotal);
-          setCloudState((curr) => (curr === "expanded" ? "expanded" : "break-popout"));
-
-          if (store.autoCycle) {
-            endAtRef.current = Date.now() + nextTotal * 1000;
-          } else {
-            endAtRef.current = null;
-            setRunning(false);
-          }
-        } else {
-          const nextTotal = FOCUS_SECONDS;
-          setPomoMode("focus");
-          setTotalSec(nextTotal);
-          setRemainingSec(nextTotal);
-
-          if (!isPinned && !isInputLocked) {
-            setCloudState("slit");
-          }
-
-          if (store.autoCycle) {
-            endAtRef.current = Date.now() + nextTotal * 1000;
-          } else {
-            endAtRef.current = null;
-            setRunning(false);
-          }
-        }
-      }
-    };
-
-    tick();
-    const id = window.setInterval(tick, 250);
-    return () => window.clearInterval(id);
-  }, [running, pomoMode, store.autoCycle, store.soundEnabled, focusedTodo?.cat, isPinned, isInputLocked, updateStore]);
-
-  const togglePomodoro = () => {
-    if (running) {
-      endAtRef.current = null;
-      setRunning(false);
-    } else {
-      const sec = remainingSec > 0 ? remainingSec : totalSec;
-      endAtRef.current = Date.now() + sec * 1000;
-      handledEndAtRef.current = null;
-      setRunning(true);
+    if (!focusRequested || !loaded || !isExpanded || isFullscreenHidden || !inputRef.current) return;
+    inputRef.current.focus({ preventScroll: true });
+    if (pasteOnOpen.current) {
+      pasteOnOpen.current = false;
+      const field = inputRef.current;
+      void navigator.clipboard.readText().then(text => {
+        if (field.isConnected && document.activeElement === field && !field.value) {
+          const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+          set?.call(field, text);
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        } else notify("保留当前草稿，请手动粘贴");
+      }).catch(() => notify("无法读取剪贴板，请按 Ctrl + V"));
     }
+    setFocusRequested(false);
+  }, [focusRequested, loaded, isFullscreenHidden, isExpanded, activeSubView]);
+
+  const handleMouseEnter = (event: React.MouseEvent<HTMLDivElement>) => {
+    setIsHovered(true);
+    pullOriginY.current = event.clientY;
+    if (panelVisible || hoverReadyRef.current !== null) return;
+    if (!isBreak) setIsPeeking(true);
+    hoverReadyRef.current = window.setTimeout(() => {
+      hoverReadyRef.current = null;
+      setPanelMode((mode) => mode === "closed" ? "ready" : mode);
+    }, 300);
   };
 
-  const resetPomodoro = () => {
-    endAtRef.current = null;
-    handledEndAtRef.current = null;
-    setRunning(false);
-    const sec = pomoMode === "focus" ? FOCUS_SECONDS : BREAK_SECONDS;
-    setTotalSec(sec);
-    setRemainingSec(sec);
-  };
+  const handleMouseMove = ({ clientY }: React.MouseEvent<HTMLDivElement>) => {
+    if (isExpanded || pullOriginY.current === null) return;
+    if (isBreak && clientY < 46) return;
+    if (!isPulling) {
+      pullOriginY.current = Math.min(pullOriginY.current, clientY);
+      if (clientY - pullOriginY.current < PULL_THRESHOLD) return;
+    }
 
-  const handleMouseEnter = () => {
-    if (hoverCollapseRef.current) window.clearTimeout(hoverCollapseRef.current);
-    if (cloudState === "expanded") return;
-    hoverExpandRef.current = window.setTimeout(() => {
-      setCloudState("expanded");
-    }, 200);
+    const height = panelHeight.current;
+    const minReveal = isBreak ? BREAK_HITBOX.height : 8 + PEEK_HEIGHT;
+    const reveal = Math.max(minReveal, clientY + PULL_LEAD);
+    if (reveal >= height * .52) {
+      openCloud();
+      return;
+    }
+
+    sheetRef.current?.style.setProperty("--cloud-pull-row", `${reveal / height}fr`);
+    if (!isPulling) {
+      cancelPeek();
+      setActiveSubView(SUB_VIEWS[0]);
+      setPanelMode("pulling");
+    }
   };
 
   const handleMouseLeave = () => {
-    if (hoverExpandRef.current) window.clearTimeout(hoverExpandRef.current);
-    if (cloudState !== "expanded" || isPinned || isInputLocked) return;
-    hoverCollapseRef.current = window.setTimeout(() => {
-      setCloudState(isBreakActive ? "break-popout" : "slit");
-    }, 350);
+    setIsHovered(false);
+    pullOriginY.current = null;
+    if (panelMode === "ready") closeCloud();
+    else cancelPeek();
   };
 
-  // P1 Fix: Activate Win32 window BEFORE focusing input on mousedown
-  const handleInputMouseDown = async () => {
-    setIsInputLocked(true);
-    try {
-      await invoke("set_input_focusable", { focusable: true });
-    } catch {
-      // browser preview fallback
-    }
-    requestAnimationFrame(() => {
-      inputRef.current?.focus();
-    });
-  };
-
-  const handleInputBlur = () => {
-    setIsInputLocked(false);
-    invoke("set_input_focusable", { focusable: false }).catch(() => {});
-  };
-
-  const handleAddTodo = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!loaded) return;
-    const title = newTitle.trim();
-    if (!title) return;
-    updateStore((s) => ({
-      ...s,
-      nextId: s.nextId + 1,
-      todos: [
-        {
-          id: s.nextId,
-          title,
-          completed: false,
-          cat: CATEGORIES[newCatIdx].id,
-          focused: false,
-          repeat: REPEATS[newRepeatIdx],
-          carriedOver: false,
-        },
-        ...s.todos,
-      ],
-    }));
-    setNewTitle("");
-  };
-
-  const pct = totalSec > 0 ? Math.min(100, Math.max(0, ((totalSec - remainingSec) / totalSec) * 100)) : 0;
-  const doneCount = store.todos.filter((t) => t.completed).length;
-  const todoPct = store.todos.length > 0 ? Math.max(12, Math.round((doneCount / store.todos.length) * 100)) : 100;
-
-  const reportDay = getLogicalDateString();
-  const weeklyDays = useMemo(() => {
-    const labels = ["一", "二", "三", "四", "五", "六", "日"];
-    const logs = new Map(store.focusLogs.map((log) => [log.date, log]));
-    return getIsoWeekDays(reportDay).map((day, index) => {
-      const log = logs.get(day);
-      return {
-        key: day,
-        label: labels[index],
-        minutes: log?.minutes ?? 0,
-        sessions: log?.sessions ?? 0,
-        isToday: day === reportDay,
-      };
-    });
-  }, [reportDay, store.focusLogs]);
-
-  const weeklyTotalMin = weeklyDays.reduce((acc, d) => acc + d.minutes, 0);
-  const weeklyTotalSessions = weeklyDays.reduce((acc, d) => acc + d.sessions, 0);
-  const maxDayMin = Math.max(120, ...weeklyDays.map((d) => d.minutes));
-
-  if (isFullscreenHidden) {
-    return null;
+  function go(index: number) {
+    releaseInput(); setToast(""); setActiveSubView(SUB_VIEWS[index]);
+    panelRef.current?.scrollTo(0, 0);
   }
-
-  return (
-    <div className="w-full h-full flex justify-center items-start pt-[8px] pointer-events-none">
-      <div
-        ref={cloudRef}
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={handleMouseLeave}
-        className={`fluid-cloud pointer-events-auto state-${cloudState} theme-${store.skin}`}
-      >
-        {/* STATE 1: MINIMAL SLIT */}
-        {cloudState === "slit" && (
-          <div
-            onClick={() => setCloudState("expanded")}
-            className="h-[10px] w-full px-2 flex items-center justify-center"
-          >
-            <div className="w-full h-[3px] rounded-full overflow-hidden" style={{ background: "var(--surface-soft)" }}>
-              <div
-                className="h-full rounded-full transition-all duration-500"
-                style={{
-                  width: `${pomoMode === "focus" && running ? Math.max(8, pct) : todoPct}%`,
-                  backgroundColor: focusCat.color,
-                }}
-              />
-            </div>
+  function collapse() { setIsPinned(false); closeCloud(); }
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (!loaded || !isExpanded || isFullscreenHidden || e.isComposing || e.defaultPrevented) return;
+      if (e.key === "Escape") { collapse(); return; }
+      if (!e.ctrlKey || e.altKey) return;
+      if (e.key === "Enter") timer.toggle();
+      else if (["1", "2", "3"].includes(e.key)) go(Number(e.key) - 1);
+      else if (e.key.toLowerCase() === "z" && !(e.target instanceof HTMLInputElement)) revert();
+      else return;
+      e.preventDefault();
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+  const shared = { s: store, change, input: overlayInput, notify };
+  const lastTask = store.todos.find(t => t.id === timer.task?.id && !t.completed);
+  const reminderBar = reminder && <>
+    <Bell size={15} /><span className="grow truncate">{reminder.time} · {reminder.title}</span>
+    <button onClick={() => dismiss(true)}>稍后 5 分</button><button onClick={() => dismiss(false)}>知道了</button>
+  </>;
+  const finish = () => { if (lastTask) change(x => complete(x, lastTask), "已完成任务"); };
+  const timeText = clock(timer.left);
+  return <div className={"shell " + (prefs.motion ? "" : "still")} hidden={isFullscreenHidden} aria-hidden={isFullscreenHidden}
+    style={{ "--accent": prefs.accent, "--alpha": prefs.opacity / 100, "--tint": tint } as React.CSSProperties}>
+    <div onMouseEnter={handleMouseEnter} onMouseMove={handleMouseMove} onMouseLeave={handleMouseLeave}
+      onClick={(isPulling || !panelVisible) && !closingFrom ? openCloud : undefined}
+      className="cloud-hover-area relative" data-panel-visible={panelVisible} data-closing={closingFrom}
+      style={{ ...hitbox, "--cloud-open-duration": OPEN_MS + "ms", "--cloud-close-duration": CLOSE_MS + "ms" } as React.CSSProperties}>
+      <div className={"fluid-cloud cloud-compact state-" + compactState + " theme-" + skin}>
+        <div className="cloud-track cloud-peek-track" aria-hidden><div className="cloud-clip"><div style={{ height: PEEK_HEIGHT }} /></div></div>
+        <div className="cloud-track cloud-slit-track"><div className="cloud-clip">
+          <button type="button" className="cloud-slit-content" aria-label="展开流体云" tabIndex={panelVisible || isBreak ? -1 : 0}>
+            <span className="cloud-slit-glow"><span className="cloud-slit-progress" style={{ width: progress + "%", background: tint, color: tint }} /></span>
+          </button>
+        </div></div>
+        <div className="cloud-track cloud-break-track"><div className="cloud-clip">
+          <div className="cloud-content cloud-break-content line" {...(isBreak && !panelVisible ? {} : { inert: "" })}
+            onClick={e => { if ((e.target as Element).closest("button")) e.stopPropagation(); }}>
+            {reminderBar ?? <>
+              <i style={{ background: tint }} /><span className="grow truncate">{timer.rest ? "休息一下" : timer.round ? timer.title : allDone ? "今日待办已完成" : timer.title}</span>
+              <b className="mono">{timeText}</b>
+              {timer.rest ? <>{lastTask && <button onClick={finish}>完成任务</button>}<button onClick={() => timer.skip(true)}>继续专注</button></> :
+                <span className="sub">{count} / {total}</span>}
+            </>}
           </div>
-        )}
-
-        {/* STATE 2: BREAK POPOUT */}
-        {cloudState === "break-popout" && (
-          <div
-            onClick={() => setCloudState("expanded")}
-            className="relative h-[50px] px-3.5 flex items-center justify-between gap-2.5"
-          >
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              <span className="w-2.5 h-2.5 rounded-full shrink-0 dot-breathing bg-emerald-500" />
-              <div className="min-w-0">
-                <div className="text-[12.5px] font-semibold leading-tight truncate">专注完成 · 休息一下</div>
-                <div className="text-[10.5px] leading-tight truncate" style={{ color: "var(--subtext)" }}>
-                  休息结束后自动收缩为微缝
-                </div>
+        </div></div>
+      </div>
+      <div ref={sheetRef} className={"fluid-cloud cloud-panel state-" + panelMode + " theme-" + skin}>
+        <div className="cloud-track cloud-panel-track"><div className="cloud-clip">
+          <div ref={panelRef} className="cloud-content cloud-panel-content cloud-scroll" data-toast={!!toast} {...(isExpanded ? {} : { inert: "" })}>
+            <header className="line">
+              <strong>{activeSubView.title}</strong>
+              {activeSubView.id === "todo" && <span className="sub mono">{count}/{total}</span>}
+              <div className="cloud-view-switch push" role="group" aria-label="卡片视图">
+                {SUB_VIEWS.slice(0, 3).map((v, i) => <button key={v.id} aria-pressed={activeSubView === v} onClick={() => go(i)}>{v.label}</button>)}
               </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="mono text-[13px] font-semibold px-2 py-0.5 rounded-full text-emerald-400" style={{ background: "var(--surface-soft)" }}>
-                {formatClock(remainingSec)}
-              </span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setPomoMode("focus");
-                  setTotalSec(FOCUS_SECONDS);
-                  setRemainingSec(FOCUS_SECONDS);
-                  endAtRef.current = store.autoCycle ? Date.now() + FOCUS_SECONDS * 1000 : null;
-                  setRunning(store.autoCycle);
-                  setCloudState("slit");
-                }}
-                className="text-[11px] px-2.5 py-1 rounded-full font-medium"
-                style={{ background: "var(--surface-hover)" }}
-              >
-                跳过
-              </button>
-            </div>
+              <button className="icon" title="设置" aria-pressed={activeSubView.id === "settings"} onClick={() => go(activeSubView.id === "settings" ? 0 : 3)}><Settings /></button>
+              <button className="icon" title="固定卡片" aria-label="固定卡片" aria-pressed={isPinned} onClick={() => setIsPinned(!isPinned)}><Pin /></button>
+              <button className="icon" title="收起卡片" aria-label="收起卡片" onClick={collapse}><ChevronUp /></button>
+            </header>
+            {reminderBar && <div className="banner line">{reminderBar}</div>}
+            {error && <div className="danger">{error}</div>}
+            {!loaded ? <p className="empty">正在读取本地待办…</p> : <>
+              <div hidden={activeSubView.id !== "todo"} className="stack">
+                <section className="timer">
+                  <div className="line"><i className={timer.running ? "dot-breathing" : ""} style={{ background: tint }} />
+                    <b className="grow truncate" title={timer.title}>{timer.rest ? "休息一下" : timer.title}</b>
+                    <button title="设置专注时长" className="clock mono" onClick={() => go(3)}>{timeText}</button></div>
+                  <div className="track"><div style={{ width: timer.percent + "%" }} /></div>
+                  <div className="line">
+                    <span className="sub">今日 {duration(timer.today?.minutes ?? 0)}</span>
+                    {prefs.longEvery > 0 && prefs.longEvery <= 6 && <div className="dots" title={"今日 " + timer.sessions + " 轮"}>{Array.from({ length: prefs.longEvery }, (_, i) =>
+                      <i key={i} className={i < (timer.sessions % prefs.longEvery || (timer.sessions && timer.rest ? prefs.longEvery : 0)) ? "lit" : ""} />)}</div>}
+                    <button className="icon push" aria-pressed={timer.free} title="自由专注" onClick={() => timer.free ? timer.focus(store.todos.find(t => !t.completed && !t.inbox)) : timer.focus()}><Timer /></button>
+                    <button className="icon" title={store.autoCycle ? "关闭自动循环" : "开启自动循环"} aria-pressed={store.autoCycle} onClick={() => change(x => ({ ...x, autoCycle: !x.autoCycle }))}><Repeat /></button>
+                    <button className="icon" title="重置" onClick={timer.reset}><RotateCcw /></button>
+                    <button className="primary line" onClick={timer.toggle}>{timer.running ? <Pause size={12} /> : <Play size={12} />}{timer.running ? "暂停" : timer.round ? "继续" : "开始"}</button>
+                  </div>
+                  {timer.rest && <div className="line feedback"><span>本轮已结束</span>{lastTask && <button className="push" onClick={finish}>完成任务</button>}
+                    <button onClick={() => timer.skip(true)}>继续专注</button><button onClick={() => timer.skip()}>跳过</button></div>}
+                </section>
+                <Tasks key={generation} {...shared} field={inputRef} current={timer.task?.id} focus={timer.focus} openSchedule={() => go(1)} />
+              </div>
+              {activeSubView.id === "schedule" && <ScheduleView {...shared} />}
+              {activeSubView.id === "report" && <Report s={store} />}
+              {activeSubView.id === "settings" && <SettingsView {...shared} onRestore={() => { timer.clear(); setGeneration(x => x + 1); undo.current = undefined; setAlert(undefined); go(0); }} />}
+            </>}
+            {toast && <div className="toast line" role="status"><span className="truncate">{toast}</span>{undo.current && <button className="push" onClick={revert}>撤销</button>}</div>}
           </div>
-        )}
-
-        {/* STATE 3: EXPANDED */}
-        {cloudState === "expanded" && (
-          <div className="p-4 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="text-[14px] font-semibold">
-                  {activeSubView === "todo" ? "今日待办" : "专注周报"}
-                </span>
-                {activeSubView === "todo" && (
-                  <span className="mono text-[11px] px-2 py-0.5 rounded-full" style={{ background: "var(--surface-soft)", color: "var(--subtext)" }}>
-                    {doneCount} / {store.todos.length}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setActiveSubView((v) => (v === "todo" ? "report" : "todo"))}
-                  className="h-7 px-2.5 rounded-full text-[11px] font-medium flex items-center gap-1"
-                  style={{
-                    background: activeSubView === "report" ? "#3b82f6" : "var(--surface-soft)",
-                    color: activeSubView === "report" ? "#ffffff" : "inherit",
-                  }}
-                >
-                  <BarChart3 className="w-3.5 h-3.5" />
-                  <span>{activeSubView === "report" ? "返回" : "周报"}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!loaded}
-                  onClick={() => {
-                    const nextSkin = SKINS[(SKINS.indexOf(store.skin) + 1) % SKINS.length];
-                    updateStore((s) => ({ ...s, skin: nextSkin }));
-                  }}
-                  className="w-7 h-7 rounded-full flex items-center justify-center"
-                  style={{ background: "var(--surface-soft)" }}
-                >
-                  <Palette className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsPinned((p) => !p)}
-                  className="w-7 h-7 rounded-full flex items-center justify-center"
-                  style={{
-                    background: isPinned ? "#3b82f6" : "var(--surface-soft)",
-                    color: isPinned ? "#ffffff" : "inherit",
-                  }}
-                >
-                  <Pin className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsPinned(false);
-                    setCloudState("slit");
-                  }}
-                  className="w-7 h-7 rounded-full flex items-center justify-center"
-                  style={{ background: "var(--surface-soft)" }}
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            {activeSubView === "todo" ? (
-              <>
-                <div className="rounded-2xl p-3 flex flex-col gap-2" style={{ background: "var(--surface-soft)", border: "1px solid var(--divider)" }}>
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${running ? "dot-breathing" : ""}`} style={{ backgroundColor: pomoMode === "focus" ? focusCat.color : "#10b981" }} />
-                      <span className="text-[13px] font-medium truncate">
-                        {focusedTodo ? focusedTodo.title : "今日待办已全部清空"}
-                      </span>
-                    </div>
-                    <span className="mono text-[18px] font-semibold">{formatClock(remainingSec)}</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      disabled={!loaded}
-                      onClick={() => updateStore((s) => ({ ...s, autoCycle: !s.autoCycle }))}
-                      className="text-[10.5px] px-2 py-0.5 rounded-full flex items-center gap-1.5"
-                      style={{ background: "var(--surface-hover)" }}
-                    >
-                      <span className={`w-1.5 h-1.5 rounded-full ${store.autoCycle ? "bg-emerald-400" : "bg-slate-400"}`} />
-                      <span>{store.autoCycle ? "自动循环：专注 ↔ 休息" : "自动循环：已关闭"}</span>
-                    </button>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={resetPomodoro}
-                        className="w-7 h-7 rounded-full flex items-center justify-center"
-                        style={{ background: "var(--surface-hover)" }}
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={togglePomodoro}
-                        className="h-7 px-3 rounded-full text-[12px] font-medium bg-blue-500 hover:bg-blue-600 text-white flex items-center gap-1"
-                      >
-                        {running ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3 fill-current" />}
-                        <span>{running ? "暂停" : "开始"}</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => setActiveCat("all")}
-                    className="text-[11px] px-2.5 py-1 rounded-full"
-                    style={{
-                      background: activeCat === "all" ? "var(--chip-active-bg)" : "var(--surface-soft)",
-                      color: activeCat === "all" ? "var(--chip-active-text)" : "var(--subtext)",
-                    }}
-                  >
-                    全部
-                  </button>
-                  {CATEGORIES.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setActiveCat(c.id)}
-                      className="text-[11px] px-2.5 py-1 rounded-full flex items-center gap-1.5"
-                      style={{
-                        background: activeCat === c.id ? "var(--chip-active-bg)" : "var(--surface-soft)",
-                        color: activeCat === c.id ? "var(--chip-active-text)" : "var(--subtext)",
-                      }}
-                    >
-                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: c.color }} />
-                      <span>{c.name}</span>
-                    </button>
-                  ))}
-                </div>
-
-                <div className="todo-scroll flex flex-col gap-1">
-                  {!loaded ? (
-                    <div className="py-5 text-center text-[12px]" style={{ color: "var(--subtext)" }}>
-                      正在读取本地待办…
-                    </div>
-                  ) : (
-                    store.todos
-                      .filter((t) => activeCat === "all" || t.cat === activeCat)
-                      .map((todo) => {
-                        const cat = CATEGORIES.find((c) => c.id === todo.cat) ?? CATEGORIES[0];
-                        return (
-                          <div key={todo.id} className="group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl hover:bg-white/5">
-                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateStore((s) => ({
-                                    ...s,
-                                    todos: s.todos.map((x) => (x.id === todo.id ? { ...x, completed: !x.completed } : x)),
-                                  }))
-                                }
-                                className="w-[18px] h-[18px] rounded-full flex items-center justify-center shrink-0"
-                                style={{
-                                  border: `1.5px solid ${cat.color}`,
-                                  background: todo.completed ? cat.color : "transparent",
-                                }}
-                              >
-                                {todo.completed && <Check className="w-3 h-3 text-white" />}
-                              </button>
-                              <span className={`text-[12.5px] truncate ${todo.completed ? "line-through opacity-50" : ""}`}>
-                                {todo.title}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                              {!todo.completed && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateStore((s) => ({
-                                      ...s,
-                                      todos: s.todos.map((x) => ({ ...x, focused: x.id === todo.id })),
-                                    }))
-                                  }
-                                  className="w-6 h-6 rounded-full flex items-center justify-center"
-                                  style={{ background: "var(--surface-hover)" }}
-                                >
-                                  <Target className="w-3 h-3" />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateStore((s) => ({
-                                    ...s,
-                                    todos: s.todos.filter((x) => x.id !== todo.id),
-                                  }))
-                                }
-                                className="w-6 h-6 rounded-full flex items-center justify-center"
-                                style={{ background: "var(--surface-hover)" }}
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })
-                  )}
-                </div>
-
-                <form
-                  onSubmit={handleAddTodo}
-                  onMouseDown={handleInputMouseDown}
-                  className="flex items-center gap-1.5 rounded-full px-2.5 py-1.5"
-                  style={{ background: "var(--input-bg)", border: "1px solid var(--divider)" }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setNewCatIdx((i) => (i + 1) % CATEGORIES.length)}
-                    className="w-5 h-5 rounded-full flex items-center justify-center shrink-0"
-                  >
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: CATEGORIES[newCatIdx].color }} />
-                  </button>
-                  <input
-                    ref={inputRef}
-                    disabled={!loaded}
-                    value={newTitle}
-                    onChange={(e) => setNewTitle(e.target.value)}
-                    onBlur={handleInputBlur}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape" && !e.nativeEvent.isComposing) inputRef.current?.blur();
-                    }}
-                    placeholder={loaded ? "添加一条今日待办，回车保存" : "读取中…"}
-                    className="bg-transparent border-none outline-none text-[12.5px] flex-1 min-w-0"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setNewRepeatIdx((i) => (i + 1) % REPEATS.length)}
-                    className="text-[10px] px-2 py-0.5 rounded-full"
-                    style={{ background: "var(--surface-soft)", color: "var(--subtext)" }}
-                  >
-                    {REPEATS[newRepeatIdx]}
-                  </button>
-                  <button type="submit" disabled={!loaded} className="w-6 h-6 rounded-full bg-blue-500 text-white flex items-center justify-center shrink-0">
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </form>
-              </>
-            ) : (
-              <div className="flex flex-col gap-3">
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-2xl p-2.5 text-center" style={{ background: "var(--surface-soft)" }}>
-                    <div className="text-[10px]" style={{ color: "var(--subtext)" }}>本周总专注</div>
-                    <div className="mono text-[16px] font-semibold">{(weeklyTotalMin / 60).toFixed(1)}h</div>
-                  </div>
-                  <div className="rounded-2xl p-2.5 text-center" style={{ background: "var(--surface-soft)" }}>
-                    <div className="text-[10px]" style={{ color: "var(--subtext)" }}>完成番茄</div>
-                    <div className="mono text-[16px] font-semibold">{weeklyTotalSessions} 轮</div>
-                  </div>
-                </div>
-                <div className="rounded-2xl p-3 grid grid-cols-7 gap-2 items-end h-[120px]" style={{ background: "var(--surface-soft)" }}>
-                  {weeklyDays.map((d) => {
-                    const h = d.minutes > 0 ? Math.max(12, Math.round((d.minutes / maxDayMin) * 100)) : 5;
-                    return (
-                      <div key={d.key} className="flex flex-col items-center gap-1 h-full justify-end">
-                        <div
-                          className="w-full max-w-[24px] rounded-t-md"
-                          style={{
-                            height: `${h}%`,
-                            backgroundColor: d.isToday ? "#3b82f6" : "rgba(148,163,184,0.45)",
-                          }}
-                        />
-                        <span className="text-[10px]" style={{ color: "var(--subtext)" }}>{d.label}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+        </div></div>
       </div>
     </div>
-  );
+  </div>;
 }

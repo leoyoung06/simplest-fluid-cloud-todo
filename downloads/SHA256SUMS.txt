@@ -1,0 +1,1 @@
+8fc90e7da6242803735eb90fdfa56c4f92b542b0c60aa4d177784b38366e912d  FluidCloud-v0.6.0-x64-setup.exe

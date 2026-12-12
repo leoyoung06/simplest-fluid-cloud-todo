@@ -1,0 +1,104 @@
+{
+  "updatedAt": 1,
+  "settings": {
+    "followSystem": false,
+    "accent": "#397beb",
+    "opacity": 94,
+    "motion": true,
+    "preview": true,
+    "delay": 350,
+    "monitor": "",
+    "avoidFullscreen": true,
+    "focus": 25,
+    "rest": 5,
+    "longRest": 15,
+    "longEvery": 4,
+    "volume": 45,
+    "muteFullscreen": true,
+    "pauseOnLock": true,
+    "popout": true,
+    "rollover": 4,
+    "autoAdd": false,
+    "weeklyGoal": 600,
+    "smartDates": true,
+    "categories": [
+      {
+        "id": "core",
+        "name": "核心",
+        "color": "#3982ef"
+      },
+      {
+        "id": "habit",
+        "name": "日常",
+        "color": "#10ac83"
+      },
+      {
+        "id": "urgent",
+        "name": "紧急",
+        "color": "#ec9826"
+      },
+      {
+        "id": "misc",
+        "name": "杂项",
+        "color": "#94a3b8"
+      }
+    ]
+  },
+  "skin": "light-cloud",
+  "autoCycle": false,
+  "soundEnabled": true,
+  "showCompleted": false,
+  "lastLogicalDate": "2026-12-12",
+  "nextId": 3,
+  "todos": [
+    {
+      "id": 1,
+      "title": "中文任务",
+      "cat": "habit",
+      "carriedOver": false,
+      "completed": true,
+      "repeat": "每周",
+      "weekdays": [
+        1,
+        4
+      ],
+      "focused": false,
+      "scheduleId": 2
+    }
+  ],
+  "schedules": [
+    {
+      "id": 2,
+      "title": "中文任务",
+      "cat": "habit",
+      "done": true,
+      "auto": true,
+      "createdAt": 123,
+      "date": "2026-12-12",
+      "time": "15:00",
+      "reminder": 10
+    }
+  ],
+  "history": [
+    {
+      "id": 1,
+      "date": "2026-12-12",
+      "cat": "habit",
+      "title": "中文任务"
+    }
+  ],
+  "focusLogs": [
+    {
+      "date": "2026-12-12",
+      "minutes": 15,
+      "sessions": 1,
+      "byCategory": {
+        "core": 0,
+        "habit": 0,
+        "urgent": 0,
+        "misc": 0
+      },
+      "free": 15
+    }
+  ]
+}

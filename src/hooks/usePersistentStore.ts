@@ -4,6 +4,8 @@ import type { AppStoreData } from "../types";
 import { applyDailyRollover, getLogicalDateString } from "../utils/dateLogic";
 import { chooseStore, parseStore } from "../utils/storeRecovery";
 
+import { defaults } from "../types";
+
 const BACKUP_KEY = "fluid_cloud_store_v1";
 const LEGACY_BACKUP_KEY = `${BACKUP_KEY}_legacy`;
 
@@ -15,10 +17,11 @@ interface DiskStore {
 function createDefaultStore(): AppStoreData {
   const today = getLogicalDateString();
   return {
-    updatedAt: 0, // 0 so any real saved store wins on reconciliation
+    settings: defaults, history: [], updatedAt: 0, // 0 so any real saved store wins on reconciliation
     skin: "dark-fluid",
     autoCycle: true,
     soundEnabled: true,
+    showCompleted: false,
     lastLogicalDate: today,
     nextId: 4,
     todos: [
@@ -34,6 +37,7 @@ function createDefaultStore(): AppStoreData {
         byCategory: { core: 0, habit: 0, urgent: 0, misc: 0 },
       },
     ],
+    schedules: [],
   };
 }
 
@@ -60,6 +64,7 @@ function stamp(store: AppStoreData, previous: AppStoreData, now: Date): AppStore
 
 export function usePersistentStore() {
   const [store, setStore] = useState<AppStoreData>(createDefaultStore);
+  const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
   const loadedRef = useRef(false);
   const initialDiskSnapshot = useRef<AppStoreData | null>(null);
@@ -110,7 +115,7 @@ export function usePersistentStore() {
     if (!loadedRef.current) return;
     const now = new Date();
     setStore((prev) => {
-      const next = updater(applyDailyRollover(prev, now), now);
+      const next = applyDailyRollover(updater(applyDailyRollover(prev, now), now), now);
       return next === prev ? prev : stamp(next, prev, now);
     });
   }, []);
@@ -119,19 +124,33 @@ export function usePersistentStore() {
     if (!loaded || store.updatedAt === 0 || lastPersisted.current === store) return;
     lastPersisted.current = store;
     const payload = JSON.stringify(store);
-    if (canReplaceBrowserBackup.current) writeBackup(BACKUP_KEY, payload);
+    const localOk = !canReplaceBrowserBackup.current || writeBackup(BACKUP_KEY, payload);
+    if (!localOk) setError("本地备份写入失败，请导出备份");
     if (initialDiskSnapshot.current !== store) {
       pendingSave.current = pendingSave.current
         .then(() => invoke<void>("save_store", { payload }))
-        .catch(() => {});
+        .then(() => { if (localOk) setError(""); })
+        .catch(() => { if ("__TAURI_INTERNALS__" in window) setError("磁盘保存失败，请导出备份"); });
     }
   }, [loaded, store]);
 
-  // Periodic check for 04:00 AM rollover while app stays open
+  // Check at the start of each minute, including 04:00, and after regaining focus.
   useEffect(() => {
-    const timer = setInterval(() => updateStore((prev) => prev), 60_000);
-    return () => clearInterval(timer);
+    let timer: number;
+    const check = () => updateStore((prev) => prev);
+    const scheduleCheck = () => {
+      timer = window.setTimeout(() => {
+        check();
+        scheduleCheck();
+      }, 60_000 - (Date.now() % 60_000));
+    };
+    scheduleCheck();
+    window.addEventListener("focus", check);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", check);
+    };
   }, [updateStore]);
 
-  return { store, updateStore, loaded };
+  return { store, updateStore, loaded, error };
 }
