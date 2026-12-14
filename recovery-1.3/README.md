@@ -1,6 +1,6 @@
 # 1.3 分类修订版的恢复与构建
 
-原 1.3.0 的完整 TypeScript、Rust 工程及中间提交目前缺失。这里维护从原机 1.3.0 程序恢复的前端和分类修改。重新构建 Windows 程序需要本目录的压缩包。
+原 1.3.0 的完整 TypeScript、Rust 工程及中间提交目前缺失。这里维护从原机 1.3.0 程序恢复的前端和分类修改。重新构建 Windows 程序需要[仓库根目录的压缩包](../FluidCloud-v1.3.0-categories-x64.zip)。
 
 - original 下是从本机 1.3.0 提取的已编译 HTML、CSS 和 JavaScript。
 - categories.mjs 与 categories.css 负责筛选、分类选择和显示。build.mjs 适配原有 React 组件，保留分类存储顺序及验证规则。
@@ -12,7 +12,7 @@
 在本目录使用 Node.js 22 或更高版本。测试另需 Python、Playwright 和 Chromium。每次选择新的解压目录，构建命令会拒绝覆盖已有的 out/fluid-cloud-todo.exe。
 
 ```powershell
-Expand-Archive -LiteralPath .\FluidCloud-v1.3.0-categories-x64.zip -DestinationPath .\out\template
+Expand-Archive -LiteralPath ..\FluidCloud-v1.3.0-categories-x64.zip -DestinationPath .\out\template
 node build.mjs .\out\template\fluid-cloud-todo.exe
 Get-FileHash .\out\fluid-cloud-todo.exe
 python test_categories.py

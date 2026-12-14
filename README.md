@@ -1,8 +1,10 @@
 # 流体云 1.3.0 分类修订版
 
-Windows 10 / 11 x64 桌面顶部的待办和番茄钟。支持按核心、紧急、日常、杂项筛选任务。选中分类后，新增任务会自动归入该类。
+## [下载最新版 · Windows x64 解压运行版（约 4 MB）](https://raw.githubusercontent.com/leoyoung06/simplest-fluid-cloud-todo/refs/heads/recovery/v1.3-categories/FluidCloud-v1.3.0-categories-x64.zip)
 
-[下载分类版](https://github.com/leoyoung06/simplest-fluid-cloud-todo/raw/refs/heads/recovery/v1.3-categories/recovery-1.3/FluidCloud-v1.3.0-categories-x64.zip) · [使用说明](recovery-1.3/使用说明.md) · [SHA-256 校验值](recovery-1.3/SHA256SUMS.txt)
+[使用说明](recovery-1.3/使用说明.md) · [SHA-256 校验值](recovery-1.3/SHA256SUMS.txt)
+
+Windows 10 / 11 桌面顶部的待办和番茄钟。支持按核心、紧急、日常、杂项筛选任务。选中分类后，新增任务会自动归入该类。
 
 ![四类待办和底部分类选择框](recovery-1.3/preview.png)
 
