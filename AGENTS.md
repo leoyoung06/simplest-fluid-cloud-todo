@@ -8,6 +8,10 @@
 2. 指定仓库为 [leoyoung06/simplest-fluid-cloud-todo](https://github.com/leoyoung06/simplest-fluid-cloud-todo)。核对 `origin` 的推送地址，获取远端分支信息。发现上次交付仍仅存在于本机，先核查并补推已获授权的内容。
 3. 沿用当前开发分支或用户指定的分支。新迭代需要独立分支时，从最新已核验的项目提交创建。保留 `main`，除非用户明确要求更新。不要强推、覆盖远端历史或丢弃本地改动。
 
+## 仓库整理
+
+当前分支只保留本版运行、构建、测试、使用和维护所需的文件。旧版工程和交付件通过已有分支、标签或提交追溯。清理前先核实可恢复的副本，保护唯一的源码、构建依赖及用户改动。临时输出、日志和本地备份不得入库。每次交付前检查重复文件、过期说明和失效链接。
+
 ## 每版提交
 
 1. 运行与改动相关的测试和构建，记录版本、变更、已验证项及未验证项。使用独立测试数据，保护用户存档。
@@ -40,4 +44,4 @@ Write-Output "已核验 $branch $local"
 
 ## 1.3 恢复分支
 
-`recovery/v1.3-categories` 的 1.3 分类修订版位于 [recovery-1.3](recovery-1.3/README.md)。仓库根目录的旧工程对应 0.6.0。1.3 目前依赖保留的原生程序模板，完整 TypeScript 和 Rust 源码尚未找回。后续如找回原工程，先保存并核验其独立备份，再迁移改动。
+`recovery/v1.3-categories` 的 1.3 分类修订版位于 [recovery-1.3](recovery-1.3/README.md)。旧版工程、安装包和教程保存在 [v0.6.0](https://github.com/leoyoung06/simplest-fluid-cloud-todo/tree/v0.6.0)。1.3 目前依赖保留的原生程序模板，完整 TypeScript 和 Rust 源码尚未找回。后续如找回原工程，先保存并核验其独立备份，再迁移改动。

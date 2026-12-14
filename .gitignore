@@ -1,9 +1,14 @@
-node_modules/
+# 构建和测试输出
+out/
 dist/
-src-tauri/target/
-src-tauri/gen/
+node_modules/
 __pycache__/
 *.pyc
+*.log
+
+# 本地配置、用户数据和仓库备份
 .env
-.env.local
+.env.*
+!.env.example
 store.json*
+*.bundle
