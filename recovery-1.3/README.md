@@ -4,7 +4,7 @@
 
 - original 下是从本机 1.3.0 提取的已编译 HTML、CSS 和 JavaScript。
 - categories.mjs 与 categories.css 负责筛选、分类选择和显示。build.mjs 适配原有 React 组件，保留分类存储顺序及验证规则。
-- 压缩包中的程序可作为重新构建的原生模板。脚本先核对模板，随后只更新副本中的两份静态资源和长度信息。版本号保持 1.3.0。没有更新签名和 GitHub Release。
+- 压缩包中的程序可作为重新构建的原生模板。脚本先核对模板，随后只更新副本中的两份静态资源和长度信息。版本号保持 1.3.0。本版通过 [GitHub Release](https://github.com/leoyoung06/simplest-fluid-cloud-todo/releases/tag/v1.3.0) 提供手动下载，未提供应用内更新签名。
 - 不能用这份备份从头编译 1.3.0 的原生端。若找回原始工程，请先另行保存，再迁移分类修改。
 
 ## 重建与验证
@@ -22,6 +22,6 @@ python test_categories.py
 
 ## 生成 Windows 安装向导
 
-用上面的解压命令准备 `out\template`，比对其中程序的 SHA-256 与 [校验清单](SHA256SUMS.txt) 第二行。使用 NSIS 3.13 在本目录执行 `makensis.exe installer.nsi`，即可生成 `out\FluidCloud-v1.3.0-categories-setup.exe`。安装向导打包的是压缩包中的已验证程序。若前端有改动，请先更新压缩包及校验清单。
+用上面的解压命令准备 `out\template`，比对其中程序的 SHA-256 与 [校验清单](SHA256SUMS.txt) 中的 `fluid-cloud-todo.exe` 一行。使用 NSIS 3.13 在本目录执行 `makensis.exe installer.nsi`，即可生成 `out\FluidCloud-v1.3.0-categories-setup.exe`。安装向导打包的是压缩包中的已验证程序。若前端有改动，请先更新压缩包及校验清单。
 
 向导为当前用户安装到 `%LOCALAPPDATA%\Programs\FluidCloud-Todo-Categories`，创建桌面和开始菜单快捷方式。旧版安装和自启动设置保留。两个版本共用存档，请先导出备份并退出旧版。卸载分类版时保留存档。
