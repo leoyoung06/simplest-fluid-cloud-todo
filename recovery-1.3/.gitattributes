@@ -1,0 +1,6 @@
+original/* -text
+*.mjs text eol=lf
+*.css text eol=lf
+original/style.css -text
+*.py text eol=lf
+original/index.html -whitespace

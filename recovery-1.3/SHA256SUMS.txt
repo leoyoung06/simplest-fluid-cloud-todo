@@ -1,0 +1,2 @@
+4ac1fdb8034c2f3752b842aa5a3e372bf1dbb902a2ae10512daa6589cc111655  FluidCloud-v1.3.0-categories-x64.zip
+e21232321a4bc62d8ae8b54dbed2351b7efb49fe65c6a7356af21f069e8d06a2  fluid-cloud-todo.exe
