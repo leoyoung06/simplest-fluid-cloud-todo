@@ -19,3 +19,9 @@ python test_categories.py
 ```
 
 只调试界面时运行 `node build.mjs` 和 `python test_categories.py` 即可。自动测试使用独立 Chromium 上下文和模拟任务，覆盖分类筛选、添加、保存、取消、完成、撤销、重新加载及旧版分类自定义。未在用户的真实存档中运行修订版，Windows 托盘、全局快捷键和原生存档读写尚未实机验证。
+
+## 生成 Windows 安装向导
+
+用上面的解压命令准备 `out\template`，比对其中程序的 SHA-256 与 [校验清单](SHA256SUMS.txt) 第二行。使用 NSIS 3.13 在本目录执行 `makensis.exe installer.nsi`，即可生成 `out\FluidCloud-v1.3.0-categories-setup.exe`。安装向导打包的是压缩包中的已验证程序。若前端有改动，请先更新压缩包及校验清单。
+
+向导为当前用户安装到 `%LOCALAPPDATA%\Programs\FluidCloud-Todo-Categories`，创建桌面和开始菜单快捷方式。旧版安装和自启动设置保留。两个版本共用存档，请先导出备份并退出旧版。卸载分类版时保留存档。
