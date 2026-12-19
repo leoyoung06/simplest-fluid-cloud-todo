@@ -1,0 +1,7 @@
+{
+  "name": "fluid-cloud-focus",
+  "private": true,
+  "version": "1.4.0",
+  "scripts": { "build": "node build.mjs", "test": "node test_model.mjs && python test_focus.py" },
+  "devDependencies": { "typescript": "5.4.5" }
+}

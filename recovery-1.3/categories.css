@@ -1,5 +1,0 @@
-.task-filters { flex-wrap: nowrap; justify-content: space-between }
-.task-filters button { min-width: 0; padding: 4px 8px }
-.task-filters button:last-child { margin: 0 }
-.task-filters i { width: 7px; height: 7px; border-radius: 50%; flex: none }
-.task-category { font-size: 11px; white-space: nowrap; margin: 0 3px }

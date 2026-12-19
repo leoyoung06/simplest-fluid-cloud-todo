@@ -44,4 +44,4 @@ Write-Output "已核验 $branch $local"
 
 ## 1.3 恢复分支
 
-`recovery/v1.3-categories` 的 1.3 分类修订版位于 [recovery-1.3](recovery-1.3/README.md)。旧版工程、安装包和教程保存在 [v0.6.0](https://github.com/leoyoung06/simplest-fluid-cloud-todo/tree/v0.6.0)。1.3 目前依赖保留的原生程序模板，完整 TypeScript 和 Rust 源码尚未找回。后续如找回原工程，先保存并核验其独立备份，再迁移改动。
+`recovery/v1.3-categories` 的 1.3 分类修订版位于 [recovery-1.3](https://github.com/leoyoung06/simplest-fluid-cloud-todo/blob/e1c820dd0b42bf7eed1f1b09036ab493a7b6b92d/recovery-1.3/README.md)。旧版工程、安装包和教程保存在 [v0.6.0](https://github.com/leoyoung06/simplest-fluid-cloud-todo/tree/v0.6.0)。1.3 目前依赖保留的原生程序模板，完整 TypeScript 和 Rust 源码尚未找回。后续如找回原工程，先保存并核验其独立备份，再迁移改动。
